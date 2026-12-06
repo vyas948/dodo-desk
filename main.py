@@ -15869,6 +15869,176 @@ def list_problems(status: str | None = Query(None), db: Session = Depends(get_db
         })
     return result
 
+
+# ── Problem management: detect clusters of similar incidents and act on them ───
+_PRIORITY_RANK = {"low": 0, "medium": 1, "high": 2, "critical": 3}
+
+def _stem(w: str) -> str:
+    for suf in ("ing", "ed", "es", "s"):
+        if w.endswith(suf) and len(w) - len(suf) >= 3:
+            return w[:-len(suf)]
+    return w
+
+def _problem_tokens(title: str) -> set:
+    return {_stem(w) for w in re.findall(r"[a-z0-9]+", (title or "").lower()) if len(w) >= 3 and w not in _KB_STOPWORDS}
+
+@app.get("/problems/suggestions")
+def problem_suggestions(days: int = Query(7, ge=1, le=60), min_tickets: int = Query(3, ge=2, le=50),
+                        db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    """Groups recent open incidents that look like the same issue (same category, similar title or same asset),
+    so an agent can turn a cluster into one Problem instead of closing the same ticket repeatedly."""
+    tenant = db.query(Tenant).filter(Tenant.id == current_user.tenant_id).first()
+    plan_requires("problem_management", tenant, "Problem management is available on the Pro plan and above. Please upgrade.")
+    if not has_permission(current_user, Permission.EDIT_TICKETS):
+        raise HTTPException(status_code=403, detail="Insufficient permissions")
+
+    since = datetime.utcnow() - timedelta(days=days)
+    tickets = db.query(Ticket).filter(
+        Ticket.tenant_id == current_user.tenant_id, Ticket.ticket_type == "incident",
+        Ticket.merged_into_id.is_(None), Ticket.status.in_(["open", "in_progress"]),
+        Ticket.created_at >= since,
+    ).order_by(Ticket.created_at).all()
+
+    ids = [t.id for t in tickets]
+    already = set()
+    if ids:
+        already = {r[0] for r in db.query(ProblemLink.incident_ticket_id).filter(ProblemLink.incident_ticket_id.in_(ids)).all()}
+        already |= {r[0] for r in db.query(ProblemLink.problem_ticket_id).filter(ProblemLink.problem_ticket_id.in_(ids)).all()}
+
+    clusters = []
+    for t in tickets:
+        if t.id in already:
+            continue
+        tokens = _problem_tokens(t.title)
+        cat = (t.category or "Uncategorised")
+        placed = False
+        for c in clusters:
+            if c["category"] != cat:
+                continue
+            union = len(tokens | c["tokens"])
+            sim = (len(tokens & c["tokens"]) / union) if union else 0
+            same_asset = bool(t.asset_id) and t.asset_id == c["asset_id"]
+            if sim >= 0.4 or (same_asset and sim >= 0.2):
+                c["tickets"].append(t)
+                placed = True
+                break
+        if not placed:
+            clusters.append({"category": cat, "tokens": tokens, "asset_id": t.asset_id, "tickets": [t]})
+
+    out = []
+    for c in clusters:
+        if len(c["tickets"]) < min_tickets:
+            continue
+        ts = c["tickets"]
+        asset = db.query(Asset).filter(Asset.id == c["asset_id"]).first() if c["asset_id"] else None
+        out.append({
+            "label": ts[0].title, "category": c["category"], "count": len(ts),
+            "asset_name": asset.name if asset else None,
+            "first_seen": ts[0].created_at, "last_seen": ts[-1].created_at,
+            "ticket_ids": [t.id for t in ts],
+            "tickets": [{"id": t.id, "title": t.title, "status": str(t.status), "created_at": t.created_at} for t in ts[:8]],
+        })
+    out.sort(key=lambda x: x["count"], reverse=True)
+    return out[:20]
+
+@app.post("/problems/from-cluster")
+def create_problem_from_tickets(data: dict, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    """Create a Problem ticket and link the given incidents to it in one step."""
+    tenant = db.query(Tenant).filter(Tenant.id == current_user.tenant_id).first()
+    plan_requires("problem_management", tenant, "Problem management is available on the Pro plan and above. Please upgrade.")
+    if not has_permission(current_user, Permission.EDIT_TICKETS):
+        raise HTTPException(status_code=403, detail="Insufficient permissions")
+    try:
+        ids = list({int(i) for i in (data.get("ticket_ids") or [])})
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=400, detail="ticket_ids must be a list of ticket ids")
+    if not ids or len(ids) > 200:
+        raise HTTPException(status_code=400, detail="Provide between 1 and 200 ticket_ids")
+    incidents = db.query(Ticket).filter(Ticket.id.in_(ids), Ticket.tenant_id == current_user.tenant_id).all()
+    if len(incidents) != len(ids):
+        raise HTTPException(status_code=404, detail="One or more tickets were not found")
+
+    cats = [t.category for t in incidents if t.category]
+    category = max(set(cats), key=cats.count) if cats else None
+    priority = max((str(t.priority).split(".")[-1].lower() for t in incidents), key=lambda p: _PRIORITY_RANK.get(p, 1), default="medium")
+    title = (str(data.get("title") or "").strip() or incidents[0].title)[:200]
+    description = (str(data.get("description") or "").strip()
+                   or f"Root-cause investigation for {len(incidents)} related incidents: "
+                      + ", ".join(f"#{t.id}" for t in incidents[:20]))
+    problem = Ticket(
+        tenant_id=current_user.tenant_id, ticket_type="incident", title=f"Problem: {title}"[:200],
+        description=description, category=category, priority=priority, status="open",
+        requester_id=current_user.id, assigned_to_id=data.get("assigned_to_id") or current_user.id,
+        root_cause=data.get("root_cause") or None, workaround=data.get("workaround") or None, source="portal",
+    )
+    db.add(problem)
+    db.flush()
+    log_ticket_event(db, problem.id, problem.tenant_id, current_user.id, action="problem_created",
+                     note=f"Created from {len(incidents)} related incidents")
+    for inc in incidents:
+        link = db.query(ProblemLink).filter(ProblemLink.incident_ticket_id == inc.id).first()
+        if link:
+            link.problem_ticket_id = problem.id
+        else:
+            db.add(ProblemLink(problem_ticket_id=problem.id, incident_ticket_id=inc.id))
+        log_ticket_event(db, inc.id, inc.tenant_id, current_user.id, action="problem_linked",
+                         note=f"Linked to Problem #{problem.id}")
+    db.commit()
+    return {"problem_id": problem.id, "linked": len(incidents)}
+
+@app.post("/problems/{problem_id}/resolve")
+def resolve_problem(problem_id: int, data: dict, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    """Resolve a Problem and (optionally) resolve all still-open linked incidents with the same note,
+    adding a public comment and notifying each requester."""
+    tenant = db.query(Tenant).filter(Tenant.id == current_user.tenant_id).first()
+    plan_requires("problem_management", tenant, "Problem management is available on the Pro plan and above. Please upgrade.")
+    if not has_permission(current_user, Permission.EDIT_TICKETS):
+        raise HTTPException(status_code=403, detail="Insufficient permissions")
+    note = str(data.get("resolution_note") or "").strip()
+    if not note:
+        raise HTTPException(status_code=400, detail="resolution_note is required")
+    problem = db.query(Ticket).filter(Ticket.id == problem_id, Ticket.tenant_id == current_user.tenant_id).first()
+    if not problem:
+        raise HTTPException(status_code=404, detail="Problem not found")
+    links = db.query(ProblemLink).filter(ProblemLink.problem_ticket_id == problem_id).all()
+    if not links:
+        raise HTTPException(status_code=400, detail="This ticket is not a Problem (no incidents are linked to it)")
+
+    old_status = str(problem.status).split(".")[-1].lower()
+    problem.status = "resolved"
+    problem.resolved_at = problem.resolved_at or datetime.utcnow()
+    problem.resolution_note = note
+    problem.is_known_error = False
+    resume_sla(problem)
+    log_ticket_event(db, problem.id, problem.tenant_id, current_user.id, "status_changed",
+                     field="status", old_value=old_status, new_value="resolved")
+
+    resolved_incidents = 0
+    if data.get("close_linked", True):
+        incidents = db.query(Ticket).filter(
+            Ticket.id.in_([l.incident_ticket_id for l in links]), Ticket.tenant_id == current_user.tenant_id).all()
+        for inc in incidents:
+            inc_status = str(inc.status).split(".")[-1].lower()
+            if inc_status not in ("open", "in_progress", "pending_user", "pending_vendor"):
+                continue
+            inc.status = "resolved"
+            inc.resolved_at = inc.resolved_at or datetime.utcnow()
+            inc.resolution_note = inc.resolution_note or f"Resolved via Problem #{problem.id}: {note}"
+            resume_sla(inc)
+            log_ticket_event(db, inc.id, inc.tenant_id, current_user.id, "status_changed", field="status",
+                             old_value=inc_status, new_value="resolved", note=f"Resolved via Problem #{problem.id}")
+            db.add(Comment(ticket_id=inc.id, author_id=current_user.id, is_internal=False,
+                           body=f"This issue was fixed at the root cause (Problem #{problem.id}): {note}"))
+            try:
+                create_notification(db, inc.requester_id, inc.tenant_id, "ticket_status",
+                                    f"Ticket #{inc.id} resolved", f"Resolved via Problem #{problem.id}: {note}",
+                                    link=f"/tickets/{inc.id}")
+            except Exception:
+                pass
+            resolved_incidents += 1
+    db.commit()
+    return {"ok": True, "resolved_incidents": resolved_incidents}
+
 @app.get("/tickets/{ticket_id}/problem-links")
 def get_problem_links(ticket_id: int, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
     ticket = _ticket_tenant_filter(db.query(Ticket), ticket_id, current_user).first()
