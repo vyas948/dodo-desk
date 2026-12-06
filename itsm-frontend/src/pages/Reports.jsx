@@ -102,6 +102,8 @@ export default function Reports() {
   const [changesSummary, setChangesSummary] = useState(null);
   const [kbAnalytics, setKbAnalytics] = useState(null);
   const [assetSummary, setAssetSummary] = useState(null);
+  const [drivers, setDrivers]       = useState(null);
+  const [deflection, setDeflection]   = useState(null);
   const [loading, setLoading]         = useState(false);
   const [tabLoading, setTabLoading]   = useState({});       // per-tab loading flags
   const [loadedTabs, setLoadedTabs]   = useState(new Set()); // tabs already fetched for current filters
@@ -177,6 +179,13 @@ export default function Reports() {
       } else if (tab === 'kb') {
         const kb = await apiFetch(`/reports/kb-analytics${clientTenantId ? '?client_tenant_id='+clientTenantId : ''}`, token).catch(() => null);
         setKbAnalytics(kb);
+      } else if (tab === 'reduction') {
+        const [drv, defl] = await Promise.allSettled([
+          apiFetch(`/reports/ticket-drivers?${q}`, token),
+          apiFetch(`/reports/deflection?${cq}`, token),
+        ]);
+        setDrivers(drv.status === 'fulfilled' ? drv.value : null);
+        setDeflection(defl.status === 'fulfilled' ? defl.value : null);
       } else if (tab === 'assets') {
         const assets = await apiFetch(`/reports/asset-summary${clientTenantId ? '?client_tenant_id='+clientTenantId : ''}`, token).catch(() => null);
         setAssetSummary(assets);
@@ -216,6 +225,7 @@ export default function Reports() {
     { key: 'changes',  label: t('report.tabChanges') },
     { key: 'kb',       label: t('report.tabKb') },
     { key: 'assets',   label: t('report.tabAssets') },
+    { key: 'reduction', label: '📉 Ticket Reduction' },
   ];
 
   const inp = "border border-gray-300 dark:border-gray-600 rounded-lg px-3 py-2 text-sm bg-white dark:bg-gray-800 text-gray-700 dark:text-gray-300 focus:outline-none focus:ring-2 focus:ring-indigo-500";
@@ -590,6 +600,132 @@ export default function Reports() {
         )}
 
         {/* ── KB TAB ── */}
+        {/* ── TICKET REDUCTION TAB ── */}
+        {activeTab === 'reduction' && (
+          <div className="space-y-5">
+            {!drivers && !tabLoading.reduction && (
+              <div className="bg-white dark:bg-gray-800 rounded-xl border border-gray-100 dark:border-gray-700 p-8 text-center text-sm text-gray-400">
+                No data available for this period.
+              </div>
+            )}
+            {drivers && (<>
+              <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+                {kpiCard('🎫', 'Tickets this period', drivers.total,
+                  drivers.change_pct === null ? 'No previous period to compare' : `${drivers.change_pct > 0 ? '+' : ''}${drivers.change_pct}% vs previous ${drivers.period.days} days`,
+                  drivers.change_pct !== null && drivers.change_pct > 0 ? 'red' : 'green')}
+                {kpiCard('👤', 'Tickets per requester', drivers.tickets_per_requester, `${drivers.active_requesters} active requesters`, 'indigo')}
+                {kpiCard('🔁', 'Repeat-issue share', drivers.repeat_issue_share === null ? '—' : `${drivers.repeat_issue_share}%`, 'Tickets linked to a Problem', 'amber')}
+                {kpiCard('📚', 'Deflection rate', deflection?.deflection_rate == null ? '—' : `${deflection.deflection_rate}%`,
+                  deflection ? `${deflection.solved_by_article} solved by KB of ${deflection.sessions_with_suggestions} suggested` : 'No KB data yet', 'teal')}
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+                <ChartCard title="Top ticket drivers by category" height={320}>
+                  {drivers.by_category.length === 0 ? (
+                    <div className="h-full flex items-center justify-center text-sm text-gray-400">No tickets in this period</div>
+                  ) : (
+                    <ResponsiveContainer width="100%" height="100%">
+                      <BarChart data={drivers.by_category} layout="vertical">
+                        <CartesianGrid strokeDasharray="3 3" stroke="#e5e7eb" />
+                        <XAxis type="number" tick={{ fontSize: 11 }} allowDecimals={false} />
+                        <YAxis dataKey="category" type="category" tick={{ fontSize: 11 }} width={100} />
+                        <Tooltip />
+                        <Bar dataKey="count" fill="#6366f1" radius={[0,4,4,0]} name="Tickets" />
+                        <Bar dataKey="previous_count" fill="#c7d2fe" radius={[0,4,4,0]} name="Previous period" />
+                      </BarChart>
+                    </ResponsiveContainer>
+                  )}
+                </ChartCard>
+                <ChartCard title="Tickets per week" height={320}>
+                  <ResponsiveContainer width="100%" height="100%">
+                    <LineChart data={drivers.weekly}>
+                      <CartesianGrid strokeDasharray="3 3" stroke="#e5e7eb" />
+                      <XAxis dataKey="week" tick={{ fontSize: 11 }} tickFormatter={d => d.slice(5)} />
+                      <YAxis tick={{ fontSize: 11 }} allowDecimals={false} />
+                      <Tooltip />
+                      <Line type="monotone" dataKey="count" stroke="#6366f1" strokeWidth={2} name="Tickets" />
+                    </LineChart>
+                  </ResponsiveContainer>
+                </ChartCard>
+              </div>
+
+              <div className="bg-white dark:bg-gray-800 rounded-xl shadow-sm border border-gray-100 dark:border-gray-700 p-5">
+                <h4 className="text-sm font-semibold text-gray-700 dark:text-gray-300 mb-3">Category detail</h4>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-sm">
+                    <thead><tr className="text-left text-xs text-gray-400 uppercase">
+                      <th className="py-2 pr-4">Category</th><th className="py-2 pr-4">Tickets</th><th className="py-2 pr-4">Share</th>
+                      <th className="py-2 pr-4">Previous</th><th className="py-2">Change</th>
+                    </tr></thead>
+                    <tbody>
+                      {drivers.by_category.map(c => (
+                        <tr key={c.category} className="border-t border-gray-100 dark:border-gray-700 text-gray-700 dark:text-gray-300">
+                          <td className="py-2 pr-4">{c.category}</td>
+                          <td className="py-2 pr-4 font-medium">{c.count}</td>
+                          <td className="py-2 pr-4">{c.share_pct}%</td>
+                          <td className="py-2 pr-4">{c.previous_count}</td>
+                          <td className="py-2">
+                            {c.change_pct === null ? <span className="text-gray-400">new</span> : `${c.change_pct > 0 ? '+' : ''}${c.change_pct}%`}
+                            {c.growing && <span className="ml-2 text-xs px-2 py-0.5 rounded-full bg-red-100 text-red-600 dark:bg-red-900/30 dark:text-red-400">growing</span>}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+                <div className="bg-white dark:bg-gray-800 rounded-xl shadow-sm border border-gray-100 dark:border-gray-700 p-5">
+                  <h4 className="text-sm font-semibold text-gray-700 dark:text-gray-300 mb-3">Top requesters</h4>
+                  {drivers.by_requester.length === 0 ? <p className="text-sm text-gray-400">No data</p> : drivers.by_requester.map((r, i) => (
+                    <div key={i} className="flex justify-between text-sm py-1 text-gray-700 dark:text-gray-300">
+                      <span>{r.name}</span><span className="font-medium">{r.count}</span>
+                    </div>
+                  ))}
+                </div>
+                <div className="bg-white dark:bg-gray-800 rounded-xl shadow-sm border border-gray-100 dark:border-gray-700 p-5">
+                  <h4 className="text-sm font-semibold text-gray-700 dark:text-gray-300 mb-3">Top assets by tickets</h4>
+                  {drivers.by_asset.length === 0 ? <p className="text-sm text-gray-400">No tickets linked to assets</p> : drivers.by_asset.map((a, i) => (
+                    <div key={i} className="flex justify-between text-sm py-1 text-gray-700 dark:text-gray-300">
+                      <span>{a.name}</span><span className="font-medium">{a.count}</span>
+                    </div>
+                  ))}
+                </div>
+                <div className="bg-white dark:bg-gray-800 rounded-xl shadow-sm border border-gray-100 dark:border-gray-700 p-5">
+                  <h4 className="text-sm font-semibold text-gray-700 dark:text-gray-300 mb-3">Tickets by channel</h4>
+                  {drivers.by_source.length === 0 ? <p className="text-sm text-gray-400">No data</p> : drivers.by_source.map(s => (
+                    <div key={s.source} className="flex justify-between text-sm py-1 text-gray-700 dark:text-gray-300">
+                      <span className="capitalize">{s.source}</span><span className="font-medium">{s.count}</span>
+                    </div>
+                  ))}
+                </div>
+                <div className="bg-white dark:bg-gray-800 rounded-xl shadow-sm border border-gray-100 dark:border-gray-700 p-5">
+                  <h4 className="text-sm font-semibold text-gray-700 dark:text-gray-300 mb-1">Same issue raised repeatedly</h4>
+                  <p className="text-xs text-gray-400 mb-3">Subjects raised 3+ times. Good candidates for a KB article, automation or a Problem record.</p>
+                  {drivers.repeated_subjects.length === 0 ? <p className="text-sm text-gray-400">No repeated subjects</p> : drivers.repeated_subjects.map((r, i) => (
+                    <div key={i} className="flex justify-between text-sm py-1 text-gray-700 dark:text-gray-300 gap-3">
+                      <span className="truncate">{r.title}</span><span className="font-medium">{r.count}x</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              {deflection && deflection.top_articles?.length > 0 && (
+                <div className="bg-white dark:bg-gray-800 rounded-xl shadow-sm border border-gray-100 dark:border-gray-700 p-5">
+                  <h4 className="text-sm font-semibold text-gray-700 dark:text-gray-300 mb-3">KB articles that prevented tickets</h4>
+                  {deflection.top_articles.map(a => (
+                    <div key={a.article_id} className="flex justify-between text-sm py-1 text-gray-700 dark:text-gray-300">
+                      <a href={`/kb/${a.article_id}`} className="text-indigo-600 dark:text-indigo-400 hover:underline">{a.title}</a>
+                      <span className="font-medium">{a.solved} solved</span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </>)}
+          </div>
+        )}
+
         {activeTab === 'kb' && kbAnalytics && (
           <div className="space-y-5">
             <div className="grid grid-cols-2 md:grid-cols-4 gap-4">

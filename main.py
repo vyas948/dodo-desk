@@ -10637,14 +10637,18 @@ def log_kb_deflection_event(data: dict, db: Session = Depends(get_db), current_u
     return {"ok": True}
 
 @app.get("/reports/deflection")
-def kb_deflection_report(days: int = Query(30, ge=1, le=365), db: Session = Depends(get_db),
-                         current_user: User = Depends(get_current_user)):
+def kb_deflection_report(days: int = Query(30, ge=1, le=365), start_date: date | None = Query(None),
+                         end_date: date | None = Query(None), client_tenant_id: int | None = Query(None),
+                         db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
     """Deflection rate = ticket-form sessions where a KB article solved it / sessions where suggestions were shown."""
     if not has_permission(current_user, Permission.VIEW_REPORTS):
         raise HTTPException(status_code=403, detail="Not allowed")
-    since = datetime.utcnow() - timedelta(days=days)
+    _eff_tid = client_tenant_id if (client_tenant_id and str(current_user.role) in ("super_admin", "platform_admin")) else current_user.tenant_id
+    since = datetime(start_date.year, start_date.month, start_date.day) if start_date else datetime.utcnow() - timedelta(days=days)
     base = db.query(KBDeflectionEvent).filter(
-        KBDeflectionEvent.tenant_id == current_user.tenant_id, KBDeflectionEvent.created_at >= since)
+        KBDeflectionEvent.tenant_id == _eff_tid, KBDeflectionEvent.created_at >= since)
+    if end_date:
+        base = base.filter(KBDeflectionEvent.created_at < datetime(end_date.year, end_date.month, end_date.day) + timedelta(days=1))
     def sessions(ev):
         return {r[0] for r in base.filter(KBDeflectionEvent.event == ev).with_entities(KBDeflectionEvent.session_id).distinct().all()}
     shown, solved, ticketed = sessions("shown"), sessions("solved"), sessions("ticket_created")
@@ -12243,6 +12247,108 @@ def export_csv(
         media_type="text/csv",
         headers={"Content-Disposition": "attachment; filename=dodesk_export.csv"}
     )
+
+
+@app.get("/reports/ticket-drivers")
+def ticket_drivers(
+    ticket_type: str | None = Query(None),
+    start_date: date | None = Query(None),
+    end_date: date | None = Query(None),
+    client_tenant_id: int | None = Query(None),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """What generates the most tickets, and is it growing? Compares the selected period with the
+    previous period of the same length, so customers can decide what to fix or automate first."""
+    if not has_permission(current_user, Permission.VIEW_REPORTS):
+        raise HTTPException(status_code=403, detail="Insufficient permissions")
+    _eff_tid = client_tenant_id if (client_tenant_id and str(current_user.role) in ("super_admin", "platform_admin")) else current_user.tenant_id
+
+    end_d = end_date or date.today()
+    start_d = start_date or (end_d - timedelta(days=29))
+    span = max((end_d - start_d).days + 1, 1)
+    prev_end = start_d - timedelta(days=1)
+    prev_start = prev_end - timedelta(days=span - 1)
+
+    def _load(s, e):
+        q = db.query(Ticket).filter(Ticket.tenant_id == _eff_tid, Ticket.merged_into_id.is_(None))
+        return apply_filters(q, ticket_type, s, e).all()
+
+    cur, prev = _load(start_d, end_d), _load(prev_start, prev_end)
+    total, prev_total = len(cur), len(prev)
+
+    def _pct_change(now, before):
+        return round((now - before) / before * 100, 1) if before else None
+
+    cats, prev_cats = {}, {}
+    for t in cur:
+        cats[t.category or "Uncategorised"] = cats.get(t.category or "Uncategorised", 0) + 1
+    for t in prev:
+        prev_cats[t.category or "Uncategorised"] = prev_cats.get(t.category or "Uncategorised", 0) + 1
+    by_category = []
+    for name, n in sorted(cats.items(), key=lambda x: x[1], reverse=True)[:10]:
+        before = prev_cats.get(name, 0)
+        change = _pct_change(n, before)
+        by_category.append({
+            "category": name, "count": n, "share_pct": round(n / total * 100, 1) if total else 0,
+            "previous_count": before, "change_pct": change,
+            "growing": n >= 5 and ((change is not None and change >= 25) or (before == 0)),
+        })
+
+    user_ids = {t.requester_id for t in cur if t.requester_id}
+    users = {u.id: u for u in db.query(User).filter(User.id.in_(user_ids or [0])).all()}
+    req_counts = {}
+    for t in cur:
+        req_counts[t.requester_id] = req_counts.get(t.requester_id, 0) + 1
+    by_requester = [{"name": (users[i].full_name if i in users else "Unknown"), "count": n}
+                    for i, n in sorted(req_counts.items(), key=lambda x: x[1], reverse=True)[:10]]
+
+    asset_ids = {t.asset_id for t in cur if t.asset_id}
+    assets = {a.id: a for a in db.query(Asset).filter(Asset.id.in_(asset_ids or [0])).all()}
+    asset_counts = {}
+    for t in cur:
+        if t.asset_id:
+            asset_counts[t.asset_id] = asset_counts.get(t.asset_id, 0) + 1
+    by_asset = [{"name": (assets[i].name if i in assets else f"Asset #{i}"), "count": n}
+                for i, n in sorted(asset_counts.items(), key=lambda x: x[1], reverse=True)[:10]]
+
+    src_counts = {}
+    for t in cur:
+        src = (t.source or "portal")
+        src_counts[src] = src_counts.get(src, 0) + 1
+    by_source = [{"source": s, "count": n} for s, n in sorted(src_counts.items(), key=lambda x: x[1], reverse=True)]
+
+    weeks = {}
+    for t in cur:
+        if t.created_at:
+            d0 = t.created_at.date()
+            wk = (d0 - timedelta(days=d0.weekday())).isoformat()
+            weeks[wk] = weeks.get(wk, 0) + 1
+    weekly = [{"week": k, "count": v} for k, v in sorted(weeks.items())]
+
+    cur_ids = [t.id for t in cur]
+    linked = 0
+    if cur_ids:
+        linked = db.query(ProblemLink.incident_ticket_id).filter(
+            ProblemLink.incident_ticket_id.in_(cur_ids)).distinct().count()
+
+    # Same subject raised repeatedly — candidates for a KB article, automation or a Problem record
+    subj = {}
+    for t in cur:
+        key = re.sub(r"[^a-z0-9 ]+", "", (t.title or "").lower()).strip()[:60]
+        if key:
+            subj.setdefault(key, {"title": t.title, "count": 0})["count"] += 1
+    repeated = sorted([v for v in subj.values() if v["count"] >= 3], key=lambda v: v["count"], reverse=True)[:8]
+
+    return {
+        "period": {"start": start_d.isoformat(), "end": end_d.isoformat(), "days": span},
+        "total": total, "previous_total": prev_total, "change_pct": _pct_change(total, prev_total),
+        "active_requesters": len(user_ids),
+        "tickets_per_requester": round(total / len(user_ids), 2) if user_ids else None,
+        "repeat_issue_share": round(linked / total * 100, 1) if total else None,
+        "by_category": by_category, "by_requester": by_requester, "by_asset": by_asset,
+        "by_source": by_source, "weekly": weekly, "repeated_subjects": repeated,
+    }
 
 @app.get("/reports/tickets-by-category")
 def tickets_by_category(
