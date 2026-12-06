@@ -48,19 +48,19 @@ export default function Problems() {
       const res = await apiFetch('/problems/from-cluster', token, {
         method: 'POST', body: JSON.stringify({ title: s.label, ticket_ids: s.ticket_ids }),
       });
-      toast.success(`Problem created and ${res.linked} incidents linked`);
+      toast.success(t('ticketReduction.problemCreated').replace('{n}', res.linked));
       navigate(`/tickets/${res.problem_id}`);
     } catch (e) { toast.error(e.message); setCreating(null); }
   };
 
   const submitResolve = async () => {
-    if (!resolveNote.trim()) { toast.error('Please describe the fix'); return; }
+    if (!resolveNote.trim()) { toast.error(t('ticketReduction.needNote')); return; }
     setResolving(true);
     try {
       const res = await apiFetch(`/problems/${resolveFor.id}/resolve`, token, {
         method: 'POST', body: JSON.stringify({ resolution_note: resolveNote, close_linked: true }),
       });
-      toast.success(`Problem resolved. ${res.resolved_incidents} linked incidents resolved.`);
+      toast.success(t('ticketReduction.problemResolved').replace('{n}', res.resolved_incidents));
       setResolveFor(null); setResolveNote('');
       fetchProblems(); fetchSuggestions();
     } catch (e) { toast.error(e.message); }
@@ -112,8 +112,8 @@ export default function Problems() {
             {/* Suggested problems — clusters of similar open incidents */}
             {suggestions.filter(s => !dismissed.includes(s.label)).length > 0 && (
               <div className="mb-5 p-4 bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-700 rounded-xl">
-                <h3 className="text-sm font-semibold text-amber-800 dark:text-amber-300 mb-1">💡 Suggested problems</h3>
-                <p className="text-xs text-amber-700 dark:text-amber-400 mb-3">Similar open incidents from the last 7 days. Fix the cause once instead of closing the same ticket repeatedly.</p>
+                <h3 className="text-sm font-semibold text-amber-800 dark:text-amber-300 mb-1">{t('ticketReduction.suggestedTitle')}</h3>
+                <p className="text-xs text-amber-700 dark:text-amber-400 mb-3">{t('ticketReduction.suggestedHint')}</p>
                 <div className="space-y-3">
                   {suggestions.filter(s => !dismissed.includes(s.label)).map(s => (
                     <div key={s.label} className="bg-white dark:bg-gray-800 rounded-lg border border-amber-100 dark:border-amber-800 p-3">
@@ -121,17 +121,17 @@ export default function Problems() {
                         <div className="min-w-0">
                           <p className="text-sm font-medium text-gray-800 dark:text-gray-200 truncate">{s.label}</p>
                           <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">
-                            {s.count} incidents · {s.category}{s.asset_name ? ` · ${s.asset_name}` : ''}
+                            {t('ticketReduction.incidentsCount').replace('{n}', s.count)} · {s.category}{s.asset_name ? ` · ${s.asset_name}` : ''}
                           </p>
                         </div>
                         <div className="flex gap-2">
                           <button onClick={() => createProblem(s)} disabled={creating === s.label}
                                   className="text-xs px-3 py-1.5 rounded-lg bg-indigo-600 text-white hover:bg-indigo-700 disabled:opacity-50">
-                            {creating === s.label ? 'Creating...' : 'Create problem'}
+                            {creating === s.label ? t('ticketReduction.creating') : t('ticketReduction.createProblem')}
                           </button>
                           <button onClick={() => setDismissed(d => [...d, s.label])}
                                   className="text-xs px-3 py-1.5 rounded-lg border border-gray-300 dark:border-gray-600 text-gray-600 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-700">
-                            Dismiss
+                            {t('ticketReduction.dismiss')}
                           </button>
                         </div>
                       </div>
@@ -141,7 +141,7 @@ export default function Problems() {
                             {formatId(tk.id, 'incident')}
                           </Link>
                         ))}
-                        {s.count > s.tickets.length && <span className="text-xs text-gray-400">+{s.count - s.tickets.length} more</span>}
+                        {s.count > s.tickets.length && <span className="text-xs text-gray-400">{t('ticketReduction.moreCount').replace('{n}', s.count - s.tickets.length)}</span>}
                       </div>
                     </div>
                   ))}
@@ -217,7 +217,7 @@ export default function Problems() {
                             {p.status !== 'resolved' && p.status !== 'closed' && (
                               <button onClick={() => { setResolveFor(p); setResolveNote(''); }}
                                       className="text-xs px-3 py-1.5 rounded-lg border border-green-300 text-green-700 dark:text-green-400 hover:bg-green-50 dark:hover:bg-green-900/20 whitespace-nowrap">
-                                Resolve + close linked
+                                {t('ticketReduction.resolveBtn')}
                               </button>
                             )}
                           </td>
@@ -234,18 +234,18 @@ export default function Problems() {
       {resolveFor && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
           <div className="bg-white dark:bg-gray-800 rounded-xl shadow-xl w-full max-w-lg p-6">
-            <h3 className="text-lg font-semibold text-gray-800 dark:text-white mb-1">Resolve problem</h3>
+            <h3 className="text-lg font-semibold text-gray-800 dark:text-white mb-1">{t('ticketReduction.resolveTitle')}</h3>
             <p className="text-sm text-gray-500 dark:text-gray-400 mb-4">
-              {resolveFor.title}. All {resolveFor.linked_incident_count} linked incidents that are still open will be resolved with this note, and their requesters notified.
+              {t('ticketReduction.resolveIntro').replace('{title}', resolveFor.title).replace('{n}', resolveFor.linked_incident_count)}
             </p>
             <textarea value={resolveNote} onChange={e => setResolveNote(e.target.value)} rows={4}
-                      placeholder="What was the root cause and what fixed it?"
+                      placeholder={t('ticketReduction.resolvePlaceholder')}
                       className="w-full border border-gray-300 dark:border-gray-600 rounded-lg px-3 py-2 text-sm bg-white dark:bg-gray-700 text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500" />
             <div className="flex justify-end gap-2 mt-4">
-              <button onClick={() => setResolveFor(null)} className="text-sm px-4 py-2 rounded-lg border border-gray-300 dark:border-gray-600 text-gray-600 dark:text-gray-300">Cancel</button>
+              <button onClick={() => setResolveFor(null)} className="text-sm px-4 py-2 rounded-lg border border-gray-300 dark:border-gray-600 text-gray-600 dark:text-gray-300">{t('ticketReduction.cancel')}</button>
               <button onClick={submitResolve} disabled={resolving}
                       className="text-sm px-4 py-2 rounded-lg bg-green-600 text-white hover:bg-green-700 disabled:opacity-50">
-                {resolving ? 'Resolving...' : 'Resolve problem and linked incidents'}
+                {resolving ? t('ticketReduction.resolving') : t('ticketReduction.resolveSubmit')}
               </button>
             </div>
           </div>

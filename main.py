@@ -1032,6 +1032,7 @@ class KBDeflectionEvent(Base):
     event = Column(String, nullable=False)                    # shown | opened | solved | ticket_created
     article_id = Column(Integer, ForeignKey("kb_articles.id"), nullable=True)
     query = Column(String, nullable=True)
+    problem_id = Column(Integer, nullable=True)               # known-error problem whose workaround was shown / used
     created_at = Column(DateTime, server_default=sa_func.now(), index=True)
 
 class Asset(Base):
@@ -5450,6 +5451,17 @@ def run_migrations():
                 print("✅ Migration: email_configs.reply_to added")
     except Exception as e:
         print(f"⚠️ Migration: email_configs.reply_to: {e}")
+
+    # kb_deflection_events.problem_id (workaround tracking)
+    try:
+        with engine.connect() as conn:
+            defl_cols = {col['name'] for col in inspector.get_columns('kb_deflection_events')}
+            if 'problem_id' not in defl_cols:
+                conn.execute(text("ALTER TABLE kb_deflection_events ADD COLUMN problem_id INTEGER"))
+                conn.commit()
+                print("✅ Migration: kb_deflection_events.problem_id added")
+    except Exception as e:
+        print(f"⚠️ Migration: kb_deflection_events.problem_id: {e}")
 
     # KB article new columns (status, version, view_count + new features)
     try:
@@ -10635,7 +10647,7 @@ def suggest_kb_articles(q: str = Query(..., min_length=3, max_length=200), limit
         for _, a in scored[:limit]
     ], "known_errors": known_errors}
 
-_DEFLECTION_EVENTS = {"shown", "opened", "solved", "ticket_created"}
+_DEFLECTION_EVENTS = {"shown", "opened", "solved", "ticket_created", "workaround_shown", "workaround_solved"}
 
 @app.post("/kb/deflection/events")
 def log_kb_deflection_event(data: dict, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
@@ -10644,11 +10656,21 @@ def log_kb_deflection_event(data: dict, db: Session = Depends(get_db), current_u
     session_id = str(data.get("session_id") or "")[:64]
     if event not in _DEFLECTION_EVENTS or not session_id:
         raise HTTPException(status_code=400, detail="Invalid event or session_id")
+    query_text = (data.get("query") or "")[:200] or None
+    if event in ("workaround_shown", "workaround_solved"):
+        pids = data.get("problem_ids") or ([data["problem_id"]] if data.get("problem_id") else [])
+        pids = [int(i) for i in pids if str(i).isdigit()][:5]
+        valid_p = [r[0] for r in db.query(Ticket.id).filter(
+            Ticket.id.in_(pids or [0]), Ticket.tenant_id == current_user.tenant_id).all()]
+        for pid in valid_p:
+            db.add(KBDeflectionEvent(tenant_id=current_user.tenant_id, user_id=current_user.id,
+                                     session_id=session_id, event=event, problem_id=pid, query=query_text))
+        db.commit()
+        return {"ok": True}
     ids = data.get("article_ids") or ([data["article_id"]] if data.get("article_id") else [])
     ids = [int(i) for i in ids if str(i).isdigit()][:5]
     valid = {a.id: a for a in db.query(KBArticle).filter(
         KBArticle.id.in_(ids) if ids else sa.false(), KBArticle.tenant_id == current_user.tenant_id).all()}
-    query_text = (data.get("query") or "")[:200] or None
     rows = [valid[i].id for i in ids if i in valid] or [None]
     for aid in rows:
         db.add(KBDeflectionEvent(tenant_id=current_user.tenant_id, user_id=current_user.id,
@@ -10675,7 +10697,9 @@ def kb_deflection_report(days: int = Query(30, ge=1, le=365), start_date: date |
         base = base.filter(KBDeflectionEvent.created_at < datetime(end_date.year, end_date.month, end_date.day) + timedelta(days=1))
     def sessions(ev):
         return {r[0] for r in base.filter(KBDeflectionEvent.event == ev).with_entities(KBDeflectionEvent.session_id).distinct().all()}
-    shown, solved, ticketed = sessions("shown"), sessions("solved"), sessions("ticket_created")
+    kb_shown, kb_solved, ticketed = sessions("shown"), sessions("solved"), sessions("ticket_created")
+    ws_shown, ws_solved = sessions("workaround_shown"), sessions("workaround_solved")
+    shown, solved = kb_shown | ws_shown, kb_solved | ws_solved   # a session counts once, whichever help it got
     top = (base.filter(KBDeflectionEvent.event == "solved", KBDeflectionEvent.article_id.isnot(None))
            .with_entities(KBDeflectionEvent.article_id, sa_func.count(KBDeflectionEvent.id).label("n"))
            .group_by(KBDeflectionEvent.article_id).order_by(sa.desc("n")).limit(10).all())
@@ -10683,7 +10707,9 @@ def kb_deflection_report(days: int = Query(30, ge=1, le=365), start_date: date |
     return {
         "days": days,
         "sessions_with_suggestions": len(shown),
-        "solved_by_article": len(solved),
+        "solved_by_article": len(kb_solved),
+        "solved_by_workaround": len(ws_solved),
+        "tickets_prevented": len(solved),
         "ticket_raised_after_suggestions": len(shown & ticketed),
         "deflection_rate": round(len(solved) / len(shown) * 100, 1) if shown else None,
         "top_articles": [{"article_id": a, "title": titles.get(a, "Deleted article"), "solved": n} for a, n in top],

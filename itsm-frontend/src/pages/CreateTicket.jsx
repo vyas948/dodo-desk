@@ -93,6 +93,7 @@ export default function CreateTicket() {
   const [kbSessionId]                       = useState(() => (crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random().toString(36).slice(2)));
   const [kbShownLogged, setKbShownLogged]   = useState(false);
   const [knownErrors, setKnownErrors]       = useState([]);
+  const [wsShownLogged, setWsShownLogged]   = useState(false);
   const [showDuplicates, setShowDuplicates] = useState(false);
 
   // Form validation errors
@@ -171,11 +172,26 @@ export default function CreateTicket() {
     }
   }, [kbSuggestions]);
 
+  // Log once per form visit when a known-issue workaround is first shown
+  useEffect(() => {
+    if (knownErrors.length > 0 && !wsShownLogged) {
+      setWsShownLogged(true);
+      logKbEvent('workaround_shown', { problem_ids: knownErrors.map(k => k.id) });
+    }
+  }, [knownErrors]);
+
   const handleKbSolved = (article) => {
     logKbEvent('solved', { article_id: article.id });
     clearDraft();
-    toast.success('Glad that helped. No ticket needed.');
+    toast.success(t('ticketReduction.solvedToast'));
     navigate(`/kb/${article.id}`);
+  };
+
+  const handleWorkaroundWorked = (problem) => {
+    logKbEvent('workaround_solved', { problem_id: problem.id });
+    clearDraft();
+    toast.success(t('ticketReduction.solvedToast'));
+    navigate('/');
   };
 
   // Duplicate detection — debounced on title change
@@ -278,7 +294,7 @@ export default function CreateTicket() {
         if (failed.length > 0) toast.error(`Some files failed: ${failed.join(', ')}`);
       }
 
-      if (kbShownLogged) logKbEvent('ticket_created');
+      if (kbShownLogged || wsShownLogged) logKbEvent('ticket_created');
       toast.success('Ticket created successfully!');
       clearDraft();
       navigate(`/tickets/${ticket.id}`);
@@ -417,17 +433,21 @@ export default function CreateTicket() {
                   {knownErrors.length > 0 && (
                     <div className="mt-2 p-3 bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-700 rounded-lg">
                       <p className="text-xs font-semibold text-amber-800 dark:text-amber-300 mb-2">
-                        ⚠️ This looks like a known issue we're already working on
+                        {t('ticketReduction.knownIssueTitle')}
                       </p>
                       <div className="space-y-2">
                         {knownErrors.map(k => (
                           <div key={k.id} className="bg-white dark:bg-gray-800 border border-amber-100 dark:border-amber-800 rounded-md p-2">
                             <p className="text-sm font-medium text-gray-800 dark:text-gray-200">{k.title}</p>
-                            <p className="text-xs text-gray-600 dark:text-gray-400 mt-1"><span className="font-semibold">Workaround:</span> {k.workaround}</p>
+                            <p className="text-xs text-gray-600 dark:text-gray-400 mt-1"><span className="font-semibold">{t('ticketReduction.workaroundLabel')}</span> {k.workaround}</p>
+                            <button type="button" onClick={() => handleWorkaroundWorked(k)}
+                                    className="mt-2 text-xs px-2 py-1 rounded bg-amber-600 text-white hover:bg-amber-700">
+                              {t('ticketReduction.workaroundWorked')}
+                            </button>
                           </div>
                         ))}
                       </div>
-                      <p className="text-xs text-gray-500 dark:text-gray-400 mt-2">If the workaround doesn't help, continue below and raise your ticket.</p>
+                      <p className="text-xs text-gray-500 dark:text-gray-400 mt-2">{t('ticketReduction.knownIssueHint')}</p>
                     </div>
                   )}
 
@@ -435,7 +455,7 @@ export default function CreateTicket() {
                   {kbSuggestions.length > 0 && (
                     <div className="mt-2 p-3 bg-green-50 dark:bg-green-900/20 border border-green-200 dark:border-green-700 rounded-lg">
                       <p className="text-xs font-medium text-green-700 dark:text-green-400 mb-2">
-                        📚 These articles might solve it, so you may not need a ticket
+                        {t('ticketReduction.kbHeading')}
                       </p>
                       <div className="space-y-2">
                         {kbSuggestions.map(a => (
@@ -448,12 +468,12 @@ export default function CreateTicket() {
                             {a.snippet && <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">{a.snippet}</p>}
                             <button type="button" onClick={() => handleKbSolved(a)}
                                     className="mt-2 text-xs px-2 py-1 rounded bg-green-600 text-white hover:bg-green-700">
-                              ✓ This solved it
+                              {t('ticketReduction.kbSolved')}
                             </button>
                           </div>
                         ))}
                       </div>
-                      <p className="text-xs text-gray-500 dark:text-gray-400 mt-2">Still need help? Just continue below and raise your ticket.</p>
+                      <p className="text-xs text-gray-500 dark:text-gray-400 mt-2">{t('ticketReduction.kbStillNeedHelp')}</p>
                     </div>
                   )}
                 </div>

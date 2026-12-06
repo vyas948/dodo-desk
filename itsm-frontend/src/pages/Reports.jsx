@@ -225,7 +225,7 @@ export default function Reports() {
     { key: 'changes',  label: t('report.tabChanges') },
     { key: 'kb',       label: t('report.tabKb') },
     { key: 'assets',   label: t('report.tabAssets') },
-    { key: 'reduction', label: '📉 Ticket Reduction' },
+    { key: 'reduction', label: t('ticketReduction.tab') },
   ];
 
   const inp = "border border-gray-300 dark:border-gray-600 rounded-lg px-3 py-2 text-sm bg-white dark:bg-gray-800 text-gray-700 dark:text-gray-300 focus:outline-none focus:ring-2 focus:ring-indigo-500";
@@ -605,24 +605,30 @@ export default function Reports() {
           <div className="space-y-5">
             {!drivers && !tabLoading.reduction && (
               <div className="bg-white dark:bg-gray-800 rounded-xl border border-gray-100 dark:border-gray-700 p-8 text-center text-sm text-gray-400">
-                No data available for this period.
+                {t('ticketReduction.noData')}
               </div>
             )}
             {drivers && (<>
               <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-                {kpiCard('🎫', 'Tickets this period', drivers.total,
-                  drivers.change_pct === null ? 'No previous period to compare' : `${drivers.change_pct > 0 ? '+' : ''}${drivers.change_pct}% vs previous ${drivers.period.days} days`,
+                {kpiCard('🎫', t('ticketReduction.kpiTickets'), drivers.total,
+                  drivers.change_pct === null ? t('ticketReduction.kpiNoPrev')
+                    : t('ticketReduction.kpiVsPrev').replace('{pct}', `${drivers.change_pct > 0 ? '+' : ''}${drivers.change_pct}`).replace('{days}', drivers.period.days),
                   drivers.change_pct !== null && drivers.change_pct > 0 ? 'red' : 'green')}
-                {kpiCard('👤', 'Tickets per requester', drivers.tickets_per_requester, `${drivers.active_requesters} active requesters`, 'indigo')}
-                {kpiCard('🔁', 'Repeat-issue share', drivers.repeat_issue_share === null ? '—' : `${drivers.repeat_issue_share}%`, 'Tickets linked to a Problem', 'amber')}
-                {kpiCard('📚', 'Deflection rate', deflection?.deflection_rate == null ? '—' : `${deflection.deflection_rate}%`,
-                  deflection ? `${deflection.solved_by_article} solved by KB of ${deflection.sessions_with_suggestions} suggested` : 'No KB data yet', 'teal')}
+                {kpiCard('👤', t('ticketReduction.kpiPerRequester'), drivers.tickets_per_requester,
+                  t('ticketReduction.kpiActiveRequesters').replace('{n}', drivers.active_requesters), 'indigo')}
+                {kpiCard('🔁', t('ticketReduction.kpiRepeat'), drivers.repeat_issue_share === null ? '—' : `${drivers.repeat_issue_share}%`,
+                  t('ticketReduction.kpiRepeatSub'), 'amber')}
+                {kpiCard('📚', t('ticketReduction.kpiDeflection'), deflection?.deflection_rate == null ? '—' : `${deflection.deflection_rate}%`,
+                  deflection ? t('ticketReduction.kpiDeflectionSub')
+                    .replace('{kb}', deflection.solved_by_article).replace('{ws}', deflection.solved_by_workaround ?? 0)
+                    .replace('{shown}', deflection.sessions_with_suggestions)
+                  : t('ticketReduction.kpiNoKb'), 'teal')}
               </div>
 
               <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
-                <ChartCard title="Top ticket drivers by category" height={320}>
+                <ChartCard title={t('ticketReduction.chartDrivers')} height={320}>
                   {drivers.by_category.length === 0 ? (
-                    <div className="h-full flex items-center justify-center text-sm text-gray-400">No tickets in this period</div>
+                    <div className="h-full flex items-center justify-center text-sm text-gray-400">{t('ticketReduction.noTickets')}</div>
                   ) : (
                     <ResponsiveContainer width="100%" height="100%">
                       <BarChart data={drivers.by_category} layout="vertical">
@@ -630,32 +636,32 @@ export default function Reports() {
                         <XAxis type="number" tick={{ fontSize: 11 }} allowDecimals={false} />
                         <YAxis dataKey="category" type="category" tick={{ fontSize: 11 }} width={100} />
                         <Tooltip />
-                        <Bar dataKey="count" fill="#6366f1" radius={[0,4,4,0]} name="Tickets" />
-                        <Bar dataKey="previous_count" fill="#c7d2fe" radius={[0,4,4,0]} name="Previous period" />
+                        <Bar dataKey="count" fill="#6366f1" radius={[0,4,4,0]} name={t('ticketReduction.seriesTickets')} />
+                        <Bar dataKey="previous_count" fill="#c7d2fe" radius={[0,4,4,0]} name={t('ticketReduction.seriesPrevious')} />
                       </BarChart>
                     </ResponsiveContainer>
                   )}
                 </ChartCard>
-                <ChartCard title="Tickets per week" height={320}>
+                <ChartCard title={t('ticketReduction.chartWeekly')} height={320}>
                   <ResponsiveContainer width="100%" height="100%">
                     <LineChart data={drivers.weekly}>
                       <CartesianGrid strokeDasharray="3 3" stroke="#e5e7eb" />
                       <XAxis dataKey="week" tick={{ fontSize: 11 }} tickFormatter={d => d.slice(5)} />
                       <YAxis tick={{ fontSize: 11 }} allowDecimals={false} />
                       <Tooltip />
-                      <Line type="monotone" dataKey="count" stroke="#6366f1" strokeWidth={2} name="Tickets" />
+                      <Line type="monotone" dataKey="count" stroke="#6366f1" strokeWidth={2} name={t('ticketReduction.seriesTickets')} />
                     </LineChart>
                   </ResponsiveContainer>
                 </ChartCard>
               </div>
 
               <div className="bg-white dark:bg-gray-800 rounded-xl shadow-sm border border-gray-100 dark:border-gray-700 p-5">
-                <h4 className="text-sm font-semibold text-gray-700 dark:text-gray-300 mb-3">Category detail</h4>
+                <h4 className="text-sm font-semibold text-gray-700 dark:text-gray-300 mb-3">{t('ticketReduction.categoryDetail')}</h4>
                 <div className="overflow-x-auto">
                   <table className="w-full text-sm">
                     <thead><tr className="text-left text-xs text-gray-400 uppercase">
-                      <th className="py-2 pr-4">Category</th><th className="py-2 pr-4">Tickets</th><th className="py-2 pr-4">Share</th>
-                      <th className="py-2 pr-4">Previous</th><th className="py-2">Change</th>
+                      <th className="py-2 pr-4">{t('ticketReduction.colCategory')}</th><th className="py-2 pr-4">{t('ticketReduction.colTickets')}</th><th className="py-2 pr-4">{t('ticketReduction.colShare')}</th>
+                      <th className="py-2 pr-4">{t('ticketReduction.colPrevious')}</th><th className="py-2">{t('ticketReduction.colChange')}</th>
                     </tr></thead>
                     <tbody>
                       {drivers.by_category.map(c => (
@@ -665,8 +671,8 @@ export default function Reports() {
                           <td className="py-2 pr-4">{c.share_pct}%</td>
                           <td className="py-2 pr-4">{c.previous_count}</td>
                           <td className="py-2">
-                            {c.change_pct === null ? <span className="text-gray-400">new</span> : `${c.change_pct > 0 ? '+' : ''}${c.change_pct}%`}
-                            {c.growing && <span className="ml-2 text-xs px-2 py-0.5 rounded-full bg-red-100 text-red-600 dark:bg-red-900/30 dark:text-red-400">growing</span>}
+                            {c.change_pct === null ? <span className="text-gray-400">{t('ticketReduction.statusNew')}</span> : `${c.change_pct > 0 ? '+' : ''}${c.change_pct}%`}
+                            {c.growing && <span className="ml-2 text-xs px-2 py-0.5 rounded-full bg-red-100 text-red-600 dark:bg-red-900/30 dark:text-red-400">{t('ticketReduction.badgeGrowing')}</span>}
                           </td>
                         </tr>
                       ))}
@@ -677,35 +683,35 @@ export default function Reports() {
 
               <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
                 <div className="bg-white dark:bg-gray-800 rounded-xl shadow-sm border border-gray-100 dark:border-gray-700 p-5">
-                  <h4 className="text-sm font-semibold text-gray-700 dark:text-gray-300 mb-3">Top requesters</h4>
-                  {drivers.by_requester.length === 0 ? <p className="text-sm text-gray-400">No data</p> : drivers.by_requester.map((r, i) => (
+                  <h4 className="text-sm font-semibold text-gray-700 dark:text-gray-300 mb-3">{t('ticketReduction.topRequesters')}</h4>
+                  {drivers.by_requester.length === 0 ? <p className="text-sm text-gray-400">{t('ticketReduction.noDataShort')}</p> : drivers.by_requester.map((q, i) => (
                     <div key={i} className="flex justify-between text-sm py-1 text-gray-700 dark:text-gray-300">
-                      <span>{r.name}</span><span className="font-medium">{r.count}</span>
+                      <span>{q.name}</span><span className="font-medium">{q.count}</span>
                     </div>
                   ))}
                 </div>
                 <div className="bg-white dark:bg-gray-800 rounded-xl shadow-sm border border-gray-100 dark:border-gray-700 p-5">
-                  <h4 className="text-sm font-semibold text-gray-700 dark:text-gray-300 mb-3">Top assets by tickets</h4>
-                  {drivers.by_asset.length === 0 ? <p className="text-sm text-gray-400">No tickets linked to assets</p> : drivers.by_asset.map((a, i) => (
+                  <h4 className="text-sm font-semibold text-gray-700 dark:text-gray-300 mb-3">{t('ticketReduction.topAssets')}</h4>
+                  {drivers.by_asset.length === 0 ? <p className="text-sm text-gray-400">{t('ticketReduction.noAssets')}</p> : drivers.by_asset.map((a, i) => (
                     <div key={i} className="flex justify-between text-sm py-1 text-gray-700 dark:text-gray-300">
                       <span>{a.name}</span><span className="font-medium">{a.count}</span>
                     </div>
                   ))}
                 </div>
                 <div className="bg-white dark:bg-gray-800 rounded-xl shadow-sm border border-gray-100 dark:border-gray-700 p-5">
-                  <h4 className="text-sm font-semibold text-gray-700 dark:text-gray-300 mb-3">Tickets by channel</h4>
-                  {drivers.by_source.length === 0 ? <p className="text-sm text-gray-400">No data</p> : drivers.by_source.map(s => (
+                  <h4 className="text-sm font-semibold text-gray-700 dark:text-gray-300 mb-3">{t('ticketReduction.byChannel')}</h4>
+                  {drivers.by_source.length === 0 ? <p className="text-sm text-gray-400">{t('ticketReduction.noDataShort')}</p> : drivers.by_source.map(s => (
                     <div key={s.source} className="flex justify-between text-sm py-1 text-gray-700 dark:text-gray-300">
                       <span className="capitalize">{s.source}</span><span className="font-medium">{s.count}</span>
                     </div>
                   ))}
                 </div>
                 <div className="bg-white dark:bg-gray-800 rounded-xl shadow-sm border border-gray-100 dark:border-gray-700 p-5">
-                  <h4 className="text-sm font-semibold text-gray-700 dark:text-gray-300 mb-1">Same issue raised repeatedly</h4>
-                  <p className="text-xs text-gray-400 mb-3">Subjects raised 3+ times. Good candidates for a KB article, automation or a Problem record.</p>
-                  {drivers.repeated_subjects.length === 0 ? <p className="text-sm text-gray-400">No repeated subjects</p> : drivers.repeated_subjects.map((r, i) => (
+                  <h4 className="text-sm font-semibold text-gray-700 dark:text-gray-300 mb-1">{t('ticketReduction.repeatedTitle')}</h4>
+                  <p className="text-xs text-gray-400 mb-3">{t('ticketReduction.repeatedHint')}</p>
+                  {drivers.repeated_subjects.length === 0 ? <p className="text-sm text-gray-400">{t('ticketReduction.noRepeated')}</p> : drivers.repeated_subjects.map((s, i) => (
                     <div key={i} className="flex justify-between text-sm py-1 text-gray-700 dark:text-gray-300 gap-3">
-                      <span className="truncate">{r.title}</span><span className="font-medium">{r.count}x</span>
+                      <span className="truncate">{s.title}</span><span className="font-medium">{s.count}x</span>
                     </div>
                   ))}
                 </div>
@@ -713,11 +719,11 @@ export default function Reports() {
 
               {deflection && deflection.top_articles?.length > 0 && (
                 <div className="bg-white dark:bg-gray-800 rounded-xl shadow-sm border border-gray-100 dark:border-gray-700 p-5">
-                  <h4 className="text-sm font-semibold text-gray-700 dark:text-gray-300 mb-3">KB articles that prevented tickets</h4>
+                  <h4 className="text-sm font-semibold text-gray-700 dark:text-gray-300 mb-3">{t('ticketReduction.kbPrevented')}</h4>
                   {deflection.top_articles.map(a => (
                     <div key={a.article_id} className="flex justify-between text-sm py-1 text-gray-700 dark:text-gray-300">
                       <a href={`/kb/${a.article_id}`} className="text-indigo-600 dark:text-indigo-400 hover:underline">{a.title}</a>
-                      <span className="font-medium">{a.solved} solved</span>
+                      <span className="font-medium">{t('ticketReduction.solvedCount').replace('{n}', a.solved)}</span>
                     </div>
                   ))}
                 </div>
