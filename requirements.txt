@@ -13,7 +13,7 @@ openpyxl
 cloudinary
 anthropic
 requests
-sentry-sdk[fastapi]>=2.0.0
+sentry-sdk[fastapi]>=2.0.0,<3
 qrcode[pil]
 dodopayments
 python3-saml

@@ -37,6 +37,8 @@ try:
         print("ℹ️ SENTRY_DSN not set — error monitoring disabled")
 except ImportError:
     print("ℹ️ sentry-sdk not installed — skipping Sentry")
+except Exception as _sentry_err:
+    print(f"⚠️ Sentry init failed, continuing without it: {_sentry_err}")
 import json
 import urllib.request
 import urllib.error
