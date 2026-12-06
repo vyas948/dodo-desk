@@ -1019,6 +1019,19 @@ class KBVersion(Base):
     article = relationship("KBArticle", back_populates="versions")
     edited_by = relationship("User", foreign_keys=[edited_by_id])
 
+
+class KBDeflectionEvent(Base):
+    """Tracks whether KB suggestions on the ticket form stop a ticket being raised (ticket deflection)."""
+    __tablename__ = "kb_deflection_events"
+    id = Column(Integer, primary_key=True, index=True)
+    tenant_id = Column(Integer, ForeignKey("tenants.id"), nullable=False, index=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=True)
+    session_id = Column(String, nullable=False, index=True)   # one per ticket-form visit
+    event = Column(String, nullable=False)                    # shown | opened | solved | ticket_created
+    article_id = Column(Integer, ForeignKey("kb_articles.id"), nullable=True)
+    query = Column(String, nullable=True)
+    created_at = Column(DateTime, server_default=sa_func.now(), index=True)
+
 class Asset(Base):
     __tablename__ = "assets"
     id = Column(Integer, primary_key=True, index=True)
@@ -10534,6 +10547,117 @@ def export_audit_log_csv(
         headers={"Content-Disposition": "attachment; filename=\"audit_log.csv\""}
     )
 
+
+
+# ── KB ticket deflection ──────────────────────────────────────────────────────
+_KB_STOPWORDS = {
+    "the", "and", "for", "with", "not", "can", "cant", "cannot", "won", "wont", "doesn", "doesnt", "dont",
+    "are", "was", "has", "have", "had", "from", "this", "that", "my", "our", "your", "its", "you", "but",
+    "about", "into", "when", "what", "how", "why", "please", "help", "need", "issue", "problem", "error",
+    "working", "work", "does", "get", "got", "any", "all", "out", "off", "too", "very", "still", "again",
+}
+
+def _kb_snippet(content: str, length: int = 160) -> str:
+    text_ = re.sub(r"<[^>]+>", " ", content or "")
+    text_ = re.sub(r"[#*`>_\[\]()]+", " ", text_)
+    text_ = re.sub(r"\s+", " ", text_).strip()
+    return text_[:length] + ("…" if len(text_) > length else "")
+
+@app.get("/kb/suggest")
+def suggest_kb_articles(q: str = Query(..., min_length=3, max_length=200), limit: int = Query(3, ge=1, le=5),
+                        db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    """Top published KB articles for what the requester is typing on the ticket form.
+    Matches individual words (not the whole phrase) and ranks title > tags > content."""
+    words = []
+    for w in re.findall(r"[a-z0-9]+", q.lower()):
+        if len(w) >= 3 and w not in _KB_STOPWORDS and w not in words:
+            words.append(w)
+    words = words[:8]
+    if not words:
+        return {"items": []}
+    query = db.query(KBArticle).filter(
+        KBArticle.tenant_id == current_user.tenant_id,
+        KBArticle.status == "published",
+        KBArticle.visibility.in_(["all", "employees_only"]),
+    )
+    conds = []
+    for w in words:
+        pat = f"%{_sql_safe_search(w)}%"
+        conds.append(KBArticle.title.ilike(pat, escape="\\"))
+        conds.append(KBArticle.tags.ilike(pat, escape="\\"))
+        conds.append(KBArticle.content.ilike(pat, escape="\\"))
+    candidates = query.filter(sa.or_(*conds)).limit(60).all()
+    need = 1 if len(words) == 1 else 2   # with several words, require at least two to match
+    scored = []
+    for art in candidates:
+        title_l, tags_l, content_l = (art.title or "").lower(), (art.tags or "").lower(), (art.content or "").lower()
+        matched, score = 0, 0.0
+        for w in words:
+            s = (3 if w in title_l else 0) + (2 if w in tags_l else 0) + (1 if w in content_l else 0)
+            if s:
+                matched += 1
+                score += s
+        if matched < need:
+            continue
+        up, down = art.helpful_count or 0, art.not_helpful_count or 0
+        score += (up - down) / (up + down + 5)   # small bonus for articles people found helpful
+        scored.append((score, art))
+    scored.sort(key=lambda x: x[0], reverse=True)
+    return {"items": [
+        {"id": a.id, "title": a.title, "category": a.category, "snippet": _kb_snippet(a.content),
+         "helpful_count": a.helpful_count or 0}
+        for _, a in scored[:limit]
+    ]}
+
+_DEFLECTION_EVENTS = {"shown", "opened", "solved", "ticket_created"}
+
+@app.post("/kb/deflection/events")
+def log_kb_deflection_event(data: dict, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    """Record what happened to KB suggestions on the ticket form. 'solved' also counts as a 👍 on the article."""
+    event = data.get("event")
+    session_id = str(data.get("session_id") or "")[:64]
+    if event not in _DEFLECTION_EVENTS or not session_id:
+        raise HTTPException(status_code=400, detail="Invalid event or session_id")
+    ids = data.get("article_ids") or ([data["article_id"]] if data.get("article_id") else [])
+    ids = [int(i) for i in ids if str(i).isdigit()][:5]
+    valid = {a.id: a for a in db.query(KBArticle).filter(
+        KBArticle.id.in_(ids) if ids else sa.false(), KBArticle.tenant_id == current_user.tenant_id).all()}
+    query_text = (data.get("query") or "")[:200] or None
+    rows = [valid[i].id for i in ids if i in valid] or [None]
+    for aid in rows:
+        db.add(KBDeflectionEvent(tenant_id=current_user.tenant_id, user_id=current_user.id,
+                                 session_id=session_id, event=event, article_id=aid, query=query_text))
+    if event == "solved":
+        for aid in rows:
+            if aid and aid in valid:
+                valid[aid].helpful_count = (valid[aid].helpful_count or 0) + 1
+    db.commit()
+    return {"ok": True}
+
+@app.get("/reports/deflection")
+def kb_deflection_report(days: int = Query(30, ge=1, le=365), db: Session = Depends(get_db),
+                         current_user: User = Depends(get_current_user)):
+    """Deflection rate = ticket-form sessions where a KB article solved it / sessions where suggestions were shown."""
+    if not has_permission(current_user, Permission.VIEW_REPORTS):
+        raise HTTPException(status_code=403, detail="Not allowed")
+    since = datetime.utcnow() - timedelta(days=days)
+    base = db.query(KBDeflectionEvent).filter(
+        KBDeflectionEvent.tenant_id == current_user.tenant_id, KBDeflectionEvent.created_at >= since)
+    def sessions(ev):
+        return {r[0] for r in base.filter(KBDeflectionEvent.event == ev).with_entities(KBDeflectionEvent.session_id).distinct().all()}
+    shown, solved, ticketed = sessions("shown"), sessions("solved"), sessions("ticket_created")
+    top = (base.filter(KBDeflectionEvent.event == "solved", KBDeflectionEvent.article_id.isnot(None))
+           .with_entities(KBDeflectionEvent.article_id, sa_func.count(KBDeflectionEvent.id).label("n"))
+           .group_by(KBDeflectionEvent.article_id).order_by(sa.desc("n")).limit(10).all())
+    titles = {a.id: a.title for a in db.query(KBArticle).filter(KBArticle.id.in_([t[0] for t in top] or [0])).all()}
+    return {
+        "days": days,
+        "sessions_with_suggestions": len(shown),
+        "solved_by_article": len(solved),
+        "ticket_raised_after_suggestions": len(shown & ticketed),
+        "deflection_rate": round(len(solved) / len(shown) * 100, 1) if shown else None,
+        "top_articles": [{"article_id": a, "title": titles.get(a, "Deleted article"), "solved": n} for a, n in top],
+    }
 
 @app.get("/kb/articles/")
 def search_kb_articles(search: str | None = Query(None), skip: int = Query(0, ge=0),

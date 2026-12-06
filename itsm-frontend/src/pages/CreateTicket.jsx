@@ -90,6 +90,8 @@ export default function CreateTicket() {
   const [kbSuggestions, setKbSuggestions]   = useState([]);
   const [duplicates, setDuplicates]         = useState([]);
   const [showKB, setShowKB]                 = useState(false);
+  const [kbSessionId]                       = useState(() => (crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random().toString(36).slice(2)));
+  const [kbShownLogged, setKbShownLogged]   = useState(false);
   const [showDuplicates, setShowDuplicates] = useState(false);
 
   // Form validation errors
@@ -146,10 +148,33 @@ export default function CreateTicket() {
   const fetchKBSuggestions = useCallback(async (q) => {
     if (!q || q.length < 5) { setKbSuggestions([]); return; }
     try {
-      const data = await apiFetch(`/kb/articles/?search=${encodeURIComponent(q)}&limit=4`, token);
+      const data = await apiFetch(`/kb/suggest?q=${encodeURIComponent(q)}&limit=3`, token);
       setKbSuggestions(data.items ?? []);
     } catch { setKbSuggestions([]); }
   }, [token]);
+
+  // Deflection tracking — fire and forget, never blocks the form
+  const logKbEvent = useCallback((event, extra = {}) => {
+    apiFetch('/kb/deflection/events', token, {
+      method: 'POST',
+      body: JSON.stringify({ session_id: kbSessionId, event, query: title, ...extra }),
+    }).catch(() => {});
+  }, [token, kbSessionId, title]);
+
+  // Log once per form visit when suggestions first appear
+  useEffect(() => {
+    if (kbSuggestions.length > 0 && !kbShownLogged) {
+      setKbShownLogged(true);
+      logKbEvent('shown', { article_ids: kbSuggestions.map(a => a.id) });
+    }
+  }, [kbSuggestions]);
+
+  const handleKbSolved = (article) => {
+    logKbEvent('solved', { article_id: article.id });
+    clearDraft();
+    toast.success('Glad that helped. No ticket needed.');
+    navigate(`/kb/${article.id}`);
+  };
 
   // Duplicate detection — debounced on title change
   const detectDuplicates = useCallback(async (q) => {
@@ -251,6 +276,7 @@ export default function CreateTicket() {
         if (failed.length > 0) toast.error(`Some files failed: ${failed.join(', ')}`);
       }
 
+      if (kbShownLogged) logKbEvent('ticket_created');
       toast.success('Ticket created successfully!');
       clearDraft();
       navigate(`/tickets/${ticket.id}`);
@@ -385,24 +411,29 @@ export default function CreateTicket() {
                     </div>
                   )}
 
-                  {/* KB suggestions */}
+                  {/* KB suggestions — deflection */}
                   {kbSuggestions.length > 0 && (
                     <div className="mt-2 p-3 bg-green-50 dark:bg-green-900/20 border border-green-200 dark:border-green-700 rounded-lg">
-                      <button type="button" onClick={() => setShowKB(!showKB)}
-                              className="flex items-center gap-2 text-xs font-medium text-green-700 dark:text-green-400 w-full text-left">
-                        📚 {kbSuggestions.length} KB article{kbSuggestions.length > 1 ? 's' : ''} might help — check before submitting
-                        <span className="ml-auto">{showKB ? '▲' : '▼'}</span>
-                      </button>
-                      {showKB && (
-                        <div className="mt-2 space-y-1">
-                          {kbSuggestions.map(a => (
-                            <a key={a.id} href={`/kb/${a.id}`} target="_blank" rel="noreferrer"
-                               className="block text-xs text-green-700 dark:text-green-400 hover:underline">
+                      <p className="text-xs font-medium text-green-700 dark:text-green-400 mb-2">
+                        📚 These articles might solve it, so you may not need a ticket
+                      </p>
+                      <div className="space-y-2">
+                        {kbSuggestions.map(a => (
+                          <div key={a.id} className="bg-white dark:bg-gray-800 border border-green-100 dark:border-green-800 rounded-md p-2">
+                            <a href={`/kb/${a.id}`} target="_blank" rel="noreferrer"
+                               onClick={() => logKbEvent('opened', { article_id: a.id })}
+                               className="text-sm font-medium text-green-700 dark:text-green-400 hover:underline">
                               📄 {a.title}
                             </a>
-                          ))}
-                        </div>
-                      )}
+                            {a.snippet && <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">{a.snippet}</p>}
+                            <button type="button" onClick={() => handleKbSolved(a)}
+                                    className="mt-2 text-xs px-2 py-1 rounded bg-green-600 text-white hover:bg-green-700">
+                              ✓ This solved it
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                      <p className="text-xs text-gray-500 dark:text-gray-400 mt-2">Still need help? Just continue below and raise your ticket.</p>
                     </div>
                   )}
                 </div>
