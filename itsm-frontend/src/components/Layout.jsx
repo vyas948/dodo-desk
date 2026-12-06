@@ -247,7 +247,7 @@ export default function Layout({ children }) {
         {isVisible('create-ticket') && (
           <Link to="/create-ticket"
                 title={sidebarOpen ? undefined : linkMap['create-ticket'].label}
-                className="flex items-center justify-center gap-2 w-full px-3 py-2.5 mb-2 rounded-lg text-sm font-semibold text-white shadow-sm hover:brightness-110 transition"
+                className={`flex items-center ${sidebarOpen ? 'justify-start' : 'justify-center'} gap-2 w-full px-3 py-2.5 mb-2 rounded-lg text-sm font-semibold text-white shadow-sm hover:brightness-110 transition`}
                 style={{ backgroundColor: accentColor }}>
             <svg className="w-5 h-5 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 4v16m8-8H4" /></svg>
             {sidebarOpen && <span className="truncate">{linkMap['create-ticket'].label}</span>}
