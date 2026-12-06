@@ -92,6 +92,7 @@ export default function CreateTicket() {
   const [showKB, setShowKB]                 = useState(false);
   const [kbSessionId]                       = useState(() => (crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random().toString(36).slice(2)));
   const [kbShownLogged, setKbShownLogged]   = useState(false);
+  const [knownErrors, setKnownErrors]       = useState([]);
   const [showDuplicates, setShowDuplicates] = useState(false);
 
   // Form validation errors
@@ -146,11 +147,12 @@ export default function CreateTicket() {
 
   // KB suggestions — debounced on title change
   const fetchKBSuggestions = useCallback(async (q) => {
-    if (!q || q.length < 5) { setKbSuggestions([]); return; }
+    if (!q || q.length < 5) { setKbSuggestions([]); setKnownErrors([]); return; }
     try {
       const data = await apiFetch(`/kb/suggest?q=${encodeURIComponent(q)}&limit=3`, token);
       setKbSuggestions(data.items ?? []);
-    } catch { setKbSuggestions([]); }
+      setKnownErrors(data.known_errors ?? []);
+    } catch { setKbSuggestions([]); setKnownErrors([]); }
   }, [token]);
 
   // Deflection tracking — fire and forget, never blocks the form
@@ -408,6 +410,24 @@ export default function CreateTicket() {
                           ))}
                         </div>
                       )}
+                    </div>
+                  )}
+
+                  {/* Known errors with a workaround */}
+                  {knownErrors.length > 0 && (
+                    <div className="mt-2 p-3 bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-700 rounded-lg">
+                      <p className="text-xs font-semibold text-amber-800 dark:text-amber-300 mb-2">
+                        ⚠️ This looks like a known issue we're already working on
+                      </p>
+                      <div className="space-y-2">
+                        {knownErrors.map(k => (
+                          <div key={k.id} className="bg-white dark:bg-gray-800 border border-amber-100 dark:border-amber-800 rounded-md p-2">
+                            <p className="text-sm font-medium text-gray-800 dark:text-gray-200">{k.title}</p>
+                            <p className="text-xs text-gray-600 dark:text-gray-400 mt-1"><span className="font-semibold">Workaround:</span> {k.workaround}</p>
+                          </div>
+                        ))}
+                      </div>
+                      <p className="text-xs text-gray-500 dark:text-gray-400 mt-2">If the workaround doesn't help, continue below and raise your ticket.</p>
                     </div>
                   )}
 

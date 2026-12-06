@@ -10576,7 +10576,7 @@ def suggest_kb_articles(q: str = Query(..., min_length=3, max_length=200), limit
             words.append(w)
     words = words[:8]
     if not words:
-        return {"items": []}
+        return {"items": [], "known_errors": []}
     query = db.query(KBArticle).filter(
         KBArticle.tenant_id == current_user.tenant_id,
         KBArticle.status == "published",
@@ -10605,11 +10605,35 @@ def suggest_kb_articles(q: str = Query(..., min_length=3, max_length=200), limit
         score += (up - down) / (up + down + 5)   # small bonus for articles people found helpful
         scored.append((score, art))
     scored.sort(key=lambda x: x[0], reverse=True)
+
+    # Known errors with a workaround: tell the requester before they raise a duplicate ticket.
+    known_errors = []
+    try:
+        tenant = db.query(Tenant).filter(Tenant.id == current_user.tenant_id).first()
+        plan_requires("problem_management", tenant)   # raises if the plan has no problem management
+        q_tokens = _problem_tokens(q)
+        if q_tokens:
+            candidates = db.query(Ticket).filter(
+                Ticket.tenant_id == current_user.tenant_id, Ticket.is_known_error == True,
+                Ticket.status.in_(["open", "in_progress"]), Ticket.workaround.isnot(None),
+            ).limit(50).all()
+            for p in candidates:
+                if not (p.workaround or "").strip():
+                    continue
+                overlap = len(q_tokens & _problem_tokens(p.title))
+                if overlap >= 2 or (len(q_tokens) == 1 and overlap == 1):
+                    known_errors.append({"id": p.id, "title": re.sub(r"^Problem:\s*", "", p.title or ""),
+                                         "workaround": p.workaround, "_score": overlap})
+            known_errors.sort(key=lambda k: k["_score"], reverse=True)
+            known_errors = [{k: v for k, v in e.items() if k != "_score"} for e in known_errors[:2]]
+    except HTTPException:
+        known_errors = []
+
     return {"items": [
         {"id": a.id, "title": a.title, "category": a.category, "snippet": _kb_snippet(a.content),
          "helpful_count": a.helpful_count or 0}
         for _, a in scored[:limit]
-    ]}
+    ], "known_errors": known_errors}
 
 _DEFLECTION_EVENTS = {"shown", "opened", "solved", "ticket_created"}
 
