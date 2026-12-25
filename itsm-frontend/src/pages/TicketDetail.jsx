@@ -369,6 +369,19 @@ export default function TicketDetail() {
     }
   };
 
+  const handleApplyAiAssignee = async () => {
+    setApplyingAiSuggestion(true);
+    try {
+      await apiFetch(`/tickets/${id}`, token, { method: 'PATCH', body: JSON.stringify({ assigned_to_id: ticket.ai_suggested_assignee_id }) });
+      fetchTicket();
+      toast.success('AI suggestion applied.');
+    } catch (e) {
+      toast.error(e.message);
+    } finally {
+      setApplyingAiSuggestion(false);
+    }
+  };
+
   const handleApplyAiSuggestion = async (field) => {
     setApplyingAiSuggestion(true);
     try {
@@ -872,7 +885,7 @@ export default function TicketDetail() {
           </div>
 
           {/* AI Auto-Triage Suggestion — advisory only, agent applies explicitly */}
-          {(ticket.ai_suggested_category || ticket.ai_suggested_priority || ticket.ai_matched_problem_id) && (
+          {(ticket.ai_suggested_category || ticket.ai_suggested_priority || ticket.ai_matched_problem_id || ticket.ai_suggested_assignee_id) && (
             <div className="mt-4 bg-indigo-50 dark:bg-indigo-900/20 border border-indigo-200 dark:border-indigo-800 rounded-xl p-4">
               <div className="flex items-start gap-2">
                 <span className="text-lg">🤖</span>
@@ -892,6 +905,12 @@ export default function TicketDetail() {
                       <button onClick={() => handleApplyAiSuggestion('priority')} disabled={applyingAiSuggestion}
                               className="text-xs bg-white dark:bg-gray-800 border border-indigo-300 dark:border-indigo-700 text-indigo-700 dark:text-indigo-300 px-2.5 py-1 rounded-full hover:bg-indigo-100 dark:hover:bg-indigo-900/40 transition disabled:opacity-50">
                         {t('ticket.aiSetPriority')} {t(`ticket.${ticket.ai_suggested_priority}`)}
+                      </button>
+                    )}
+                    {ticket.ai_suggested_assignee_id && !ticket.assigned_to_id && (
+                      <button onClick={handleApplyAiAssignee} disabled={applyingAiSuggestion}
+                              className="text-xs bg-white dark:bg-gray-800 border border-indigo-300 dark:border-indigo-700 text-indigo-700 dark:text-indigo-300 px-2.5 py-1 rounded-full hover:bg-indigo-100 dark:hover:bg-indigo-900/40 transition disabled:opacity-50">
+                        {t('ticket.aiAssignTo')} {ticket.ai_suggested_assignee_name || `#${ticket.ai_suggested_assignee_id}`}
                       </button>
                     )}
                     {ticket.ai_matched_problem_id && (

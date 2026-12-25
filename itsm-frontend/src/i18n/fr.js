@@ -532,6 +532,7 @@ const fr = {
     aiSummaryNote: 'Généré par l\'IA à partir de ce ticket. Vérifiez-le avant de vous y fier.',
     aiSetCategory: 'Définir la catégorie :',
     aiSetPriority: 'Définir la priorité :',
+    aiAssignTo: 'Assigner à :',
     aiMatchesKnownError: 'Correspond à une erreur connue :',
     linkBtn: 'Lier',
     timeLoggedSuccess: 'Temps enregistré',

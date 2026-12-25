@@ -358,7 +358,7 @@ PLAN_LIMITS = {
     # ── Free ─────────────────────────────────────────────────────────────────
     "free": {
         "label": "Free", "max_agents": 1, "max_assets": 0,
-        "ai_chatbot_conversations": 0, "storage_gb_per_agent": 1,
+        "ai_chatbot_conversations": 0, "storage_gb_per_agent": 1, "ai_assist_monthly": 0,
         "trial_days": 14, "trial_max_agents": 3,
         "ticketing": True, "knowledge_base": True, "service_catalog": False,
         "asset_tracking": False, "cmdb": False, "branding": False, "basic_sla": True,
@@ -373,7 +373,7 @@ PLAN_LIMITS = {
     # $15/agent/month · $153/agent/year (15% off)
     "essentials": {
         "label": "Essentials", "max_agents": None, "max_assets": 250,
-        "ai_chatbot_conversations": 0, "storage_gb_per_agent": 2,
+        "ai_chatbot_conversations": 0, "storage_gb_per_agent": 2, "ai_assist_monthly": 50,
         "trial_days": 14, "trial_max_agents": 3,
         "ticketing": True, "knowledge_base": True, "service_catalog": True,
         "asset_tracking": True, "cmdb": True, "branding": True, "basic_sla": True,
@@ -388,7 +388,7 @@ PLAN_LIMITS = {
     # $35/agent/month · $357/agent/year (15% off)
     "business": {
         "label": "Business", "max_agents": None, "max_assets": 1000,
-        "ai_chatbot_conversations": 0, "storage_gb_per_agent": 10,
+        "ai_chatbot_conversations": 0, "storage_gb_per_agent": 10, "ai_assist_monthly": 300,
         "trial_days": 14, "trial_max_agents": 3,
         "ticketing": True, "knowledge_base": True, "service_catalog": True,
         "asset_tracking": True, "cmdb": True, "branding": True, "basic_sla": True,
@@ -403,7 +403,7 @@ PLAN_LIMITS = {
     # $65/agent/month · $663/agent/year (15% off)
     "pro": {
         "label": "Pro", "max_agents": None, "max_assets": 5000,
-        "ai_chatbot_conversations": 500, "storage_gb_per_agent": 25,
+        "ai_chatbot_conversations": 500, "storage_gb_per_agent": 25, "ai_assist_monthly": 2000,
         "trial_days": 14, "trial_max_agents": 3,
         "ticketing": True, "knowledge_base": True, "service_catalog": True,
         "asset_tracking": True, "cmdb": True, "branding": True, "basic_sla": True,
@@ -417,7 +417,7 @@ PLAN_LIMITS = {
     # ── Enterprise ────────────────────────────────────────────────────────────
     "enterprise": {
         "label": "Enterprise", "max_agents": None, "max_assets": None,
-        "ai_chatbot_conversations": None, "storage_gb_per_agent": None,
+        "ai_chatbot_conversations": None, "storage_gb_per_agent": None, "ai_assist_monthly": None,
         "trial_days": None, "trial_max_agents": None,
         "ticketing": True, "knowledge_base": True, "service_catalog": True,
         "asset_tracking": True, "cmdb": True, "branding": True, "basic_sla": True,
@@ -898,6 +898,7 @@ class Ticket(Base):
     ai_suggested_priority = Column(String, nullable=True)
     ai_triage_note = Column(Text, nullable=True)       # short reasoning, shown in the suggestion UI
     ai_matched_problem_id = Column(Integer, nullable=True)  # known-error Problem this ticket may be an instance of
+    ai_suggested_assignee_id = Column(Integer, nullable=True)  # agent with most past tickets in this category and lightest load
     source = Column(String, default="portal")  # portal | email | whatsapp — where the ticket originated
     whatsapp_from = Column(String, nullable=True)  # sender's WhatsApp number, if source=whatsapp — replies get routed back here
     csat_token = Column(String, unique=True, nullable=True)
@@ -1671,6 +1672,8 @@ class TicketOut(BaseModel):
     ai_triage_note: str | None = None
     ai_matched_problem_id: int | None = None
     ai_matched_problem_title: str | None = None
+    ai_suggested_assignee_id: int | None = None
+    ai_suggested_assignee_name: str | None = None
 
 class CommentCreate(BaseModel):
     body: str
@@ -2189,6 +2192,84 @@ def check_ai_conversation_limit(db: "Session", tenant: "Tenant") -> None:
                    f"Limit resets on the 1st of next month."
         )
 
+
+
+_AI_ASSIST_ACTIONS = ("ai.ticket_summary_generated", "ai.draft_reply_generated")
+
+def get_monthly_ai_assist_usage(db: "Session", tenant_id: int) -> int:
+    """Agent-assist AI calls this calendar month: summaries + drafted replies (audit log) + auto-triage runs."""
+    now = datetime.utcnow()
+    month_start = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+    used = db.query(SystemAuditLog).filter(
+        SystemAuditLog.tenant_id == tenant_id,
+        SystemAuditLog.action.in_(_AI_ASSIST_ACTIONS),
+        SystemAuditLog.created_at >= month_start,
+    ).count()
+    used += db.query(Ticket).filter(
+        Ticket.tenant_id == tenant_id,
+        Ticket.ai_triage_note.isnot(None),
+        Ticket.created_at >= month_start,
+    ).count()
+    return used
+
+def check_ai_assist_limit(db: "Session", tenant: "Tenant") -> None:
+    """Raise 403 if the plan has no AI agent assist, 429 if this month's allowance is used up."""
+    limits = get_plan_limits(tenant.plan if tenant else "free")
+    cap = limits.get("ai_assist_monthly", 0)
+    if cap == 0:
+        raise HTTPException(status_code=403, detail="AI assist (summaries, drafted replies, triage) is available on paid plans. Please upgrade.")
+    if cap is None:
+        return
+    used = get_monthly_ai_assist_usage(db, tenant.id)
+    if used >= cap:
+        raise HTTPException(status_code=429, detail=f"Monthly AI assist allowance reached ({used}/{cap}). It resets on the 1st, or upgrade your plan for more.")
+
+def ai_assist_available(db: "Session", tenant: "Tenant") -> bool:
+    try:
+        check_ai_assist_limit(db, tenant)
+        return True
+    except HTTPException:
+        return False
+
+_AI_KB_STOPWORDS = set("""the and for with that this from have has not are was were but can cant cannot could would should
+when what why how who where which does did doing done into onto your you our out any all get got just than then them they
+their there here about after before again also still please help need needs issue problem ticket error
+les des une que qui pas pour dans sur avec est sont mais ont aux par plus peut pas ne cette ces son ses aussi comme
+tout tous toute très bonjour merci svp problème probleme besoin""".split())
+
+def _kb_search_for_ticket(db: "Session", tenant_id: int, title: str, description: str | None, limit: int = 3):
+    """Keyword-ranked KB lookup for grounding AI drafts. Title words weigh more than description words;
+    articles score by how many distinct words they match (title hits count triple)."""
+    from sqlalchemy import or_
+    def _tokens(text_):
+        out = []
+        for w in re.findall(r"[^\W\d_]{3,}", (text_ or "").lower()):
+            if w not in _AI_KB_STOPWORDS and w not in out:
+                out.append(w)
+        return out
+    words = _tokens(title)[:8]
+    for w in _tokens((description or "")[:300]):
+        if w not in words and len(words) < 12:
+            words.append(w)
+    if not words:
+        return []
+    def _like(w):
+        return "%" + w.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+    conds = []
+    for w in words:
+        conds.append(KBArticle.title.ilike(_like(w), escape="\\"))
+        conds.append(KBArticle.content.ilike(_like(w), escape="\\"))
+    candidates = db.query(KBArticle).filter(
+        KBArticle.tenant_id == tenant_id, KBArticle.status == "published", or_(*conds)
+    ).limit(200).all()
+    scored = []
+    for a in candidates:
+        t_low, c_low = (a.title or "").lower(), (a.content or "").lower()
+        score = sum((3 if w in t_low else 0) + (1 if w in c_low else 0) for w in words)
+        if score > 0:
+            scored.append((score, a))
+    scored.sort(key=lambda x: (-x[0], -(x[1].helpful_count or 0)))
+    return [a for _, a in scored[:limit]]
 
 
 def validate_password_strength(password: str):
@@ -4652,6 +4733,7 @@ def run_migrations():
                 'ai_suggested_priority': 'VARCHAR',
                 'ai_triage_note': 'TEXT',
                 'ai_matched_problem_id': 'INTEGER',
+                'ai_suggested_assignee_id': 'INTEGER',
                 'source': "VARCHAR DEFAULT 'portal'",
                 'whatsapp_from': 'VARCHAR',
                 'resolution_note': 'TEXT',
@@ -7951,7 +8033,7 @@ def create_ticket(ticket: TicketCreate, current_user: User = Depends(get_current
 
     # AI auto-triage — advisory only, runs in the background so it never slows down
     # ticket creation. Gated to plans that include the AI chatbot feature.
-    if tenant and get_plan_limits(tenant.plan).get("ai_chatbot") and ANTHROPIC_API_KEY:
+    if tenant and ANTHROPIC_API_KEY and ai_assist_available(db, tenant):
         import threading as _threading
         _threading.Thread(target=run_ai_ticket_triage, args=(db_ticket.id, current_user.tenant_id), daemon=True).start()
 
@@ -8747,7 +8829,7 @@ def _ai_assist_run(ticket_id: int, current_user: User, db: Session, task: str) -
     if not ticket:
         raise HTTPException(status_code=404, detail="Ticket not found")
     tenant = db.query(Tenant).filter(Tenant.id == ticket.tenant_id).first()
-    plan_requires("ai_chatbot", tenant, "AI agent assist is available on plans that include the AI assistant. Please upgrade.")
+    check_ai_assist_limit(db, tenant)
 
     requester = db.query(User).filter(User.id == ticket.requester_id).first()
     lang_name = "French" if (requester and requester.language == "fr") else "English"
@@ -9155,6 +9237,11 @@ def _ticket_to_out(ticket: Ticket, db: Session = None) -> dict:
         "ai_suggested_priority": ticket.ai_suggested_priority,
         "ai_triage_note": ticket.ai_triage_note,
         "ai_matched_problem_id": ticket.ai_matched_problem_id,
+        "ai_suggested_assignee_id": ticket.ai_suggested_assignee_id if not ticket.assigned_to_id else None,
+        "ai_suggested_assignee_name": (
+            db.query(User.full_name).filter(User.id == ticket.ai_suggested_assignee_id).scalar()
+            if ticket.ai_suggested_assignee_id and not ticket.assigned_to_id and db else None
+        ),
         "ai_matched_problem_title": (
             db.query(Ticket.title).filter(Ticket.id == ticket.ai_matched_problem_id).scalar()
             if ticket.ai_matched_problem_id and db else None
@@ -9931,7 +10018,7 @@ def _slack_create_ticket_from_command(db: Session, install: "SlackInstall", user
         print(f"⚠️ Slack ticket auto-assignment failed: {e}")
     db.add(ticket); db.commit(); db.refresh(ticket)
     tenant = db.query(Tenant).filter(Tenant.id == install.tenant_id).first()
-    if tenant and get_plan_limits(tenant.plan).get("ai_chatbot") and ANTHROPIC_API_KEY:
+    if tenant and ANTHROPIC_API_KEY and ai_assist_available(db, tenant):
         import threading as _t
         _t.Thread(target=run_ai_ticket_triage, args=(ticket.id, install.tenant_id), daemon=True).start()
     log_system_event(db, user, "slack.ticket_created", target_type="ticket", target_id=ticket.id, target_label=title)
@@ -18500,7 +18587,7 @@ def ai_draft_reply(ticket_id: int, db: Session = Depends(get_db), current_user: 
     if not has_permission(current_user, Permission.EDIT_TICKETS):
         raise HTTPException(status_code=403, detail="Insufficient permissions")
     tenant = db.query(Tenant).filter(Tenant.id == current_user.tenant_id).first()
-    plan_requires("ai_chatbot", tenant, "AI-drafted replies require the AI chatbot feature, available on the Pro plan and above.")
+    check_ai_assist_limit(db, tenant)
     if not ANTHROPIC_API_KEY:
         raise HTTPException(status_code=503, detail="AI chatbot is not configured for this environment.")
 
@@ -18517,13 +18604,8 @@ def ai_draft_reply(ticket_id: int, db: Session = Depends(get_db), current_user: 
     convo = "\n\n".join(f"{('Agent' if c.author_id != ticket.requester_id else 'Customer')}: {c.body}" for c in comments) or "(no replies yet)"
 
     # Relevant KB articles as grounding context, reusing the same search pattern as DodoBot's search_kb tool
-    kb_query = f"%{ticket.title[:60]}%"
-    kb_articles = db.query(KBArticle).filter(
-        KBArticle.tenant_id == current_user.tenant_id,
-        KBArticle.status == "published",
-        (KBArticle.title.ilike(kb_query)) | (KBArticle.content.ilike(kb_query)),
-    ).limit(3).all()
-    kb_context = "\n\n".join(f"KB Article \"{a.title}\": {(a.content or '')[:400]}" for a in kb_articles) or "(no matching KB articles found)"
+    kb_articles = _kb_search_for_ticket(db, ticket.tenant_id, ticket.title, ticket.description, limit=3)
+    kb_context = "\n\n".join(f"KB Article \"{a.title}\": {(a.content or '')[:600]}" for a in kb_articles) or "(no matching KB articles found)"
 
     system = (
         "You are an IT support agent drafting a reply to a customer's ticket. Given the ticket details, the "
@@ -18655,6 +18737,30 @@ def run_ai_ticket_triage(ticket_id: int, tenant_id: int):
         matched_id = parsed.get("matched_problem_id")
         if matched_id and any(ke.id == matched_id for ke in known_errors):
             ticket.ai_matched_problem_id = matched_id
+
+        # Assignee suggestion: no extra AI call. Prefer the agent who handled the most tickets in this
+        # category in the last 90 days, minus their current open workload.
+        try:
+            if not ticket.assigned_to_id:
+                cat = ticket.ai_suggested_category or ticket.category
+                agents = db.query(User).filter(User.tenant_id == tenant_id, User.is_active == True,
+                                               User.role.in_(["agent", "admin"])).all()
+                since = datetime.utcnow() - timedelta(days=90)
+                best, best_score = None, None
+                for ag in agents:
+                    hist = 0
+                    if cat:
+                        hist = db.query(Ticket).filter(Ticket.tenant_id == tenant_id, Ticket.assigned_to_id == ag.id,
+                                                       Ticket.category == cat, Ticket.created_at >= since).count()
+                    load = db.query(Ticket).filter(Ticket.tenant_id == tenant_id, Ticket.assigned_to_id == ag.id,
+                                                   Ticket.status.in_(["open", "in_progress", "pending_user"])).count()
+                    score = hist * 2 - load
+                    if best_score is None or score > best_score:
+                        best, best_score = ag, score
+                if best:
+                    ticket.ai_suggested_assignee_id = best.id
+        except Exception as e:
+            print(f"⚠️ AI triage: assignee suggestion failed: {e}")
 
         db.commit()
         print(f"✅ AI triage completed for ticket #{ticket_id}")
