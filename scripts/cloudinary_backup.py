@@ -4,6 +4,7 @@ Env: CLOUDINARY_URL, R2_ACCOUNT_ID, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY, R2_B
 """
 import os
 import sys
+import urllib.error
 import urllib.request
 
 import boto3
@@ -13,6 +14,8 @@ import cloudinary.utils
 from botocore.exceptions import ClientError
 
 PREFIX = "cloudinary"
+# Only back up this product's files (DodoDesk uses the "dodesk" folder)
+PRODUCT = os.environ.get("CLOUDINARY_PRODUCT_PREFIX", "dodesk").strip("/")
 s3 = boto3.client(
     "s3",
     endpoint_url=f"https://{os.environ['R2_ACCOUNT_ID']}.r2.cloudflarestorage.com",
@@ -31,7 +34,7 @@ def existing_size(key):
         return None
 
 
-copied = skipped = failed = total_bytes = 0
+copied = skipped = failed = other = total_bytes = 0
 for rtype in ("image", "raw", "video"):
     for dtype in ("authenticated", "upload"):
         cursor = None
@@ -41,6 +44,11 @@ for rtype in ("image", "raw", "video"):
             )
             for r in res.get("resources", []):
                 pid, fmt = r["public_id"], r.get("format")
+                folder = r.get("asset_folder") or ""
+                if not (pid.startswith(PRODUCT + "/") or folder == PRODUCT
+                        or folder.startswith(PRODUCT + "/")):
+                    other += 1
+                    continue
                 name = f"{pid}.{fmt}" if (fmt and rtype != "raw") else pid
                 key = f"{PREFIX}/{rtype}/{dtype}/{name}"
                 if existing_size(key) == r.get("bytes"):
@@ -53,8 +61,19 @@ for rtype in ("image", "raw", "video"):
                     if fmt and rtype != "raw":
                         kwargs["format"] = fmt
                     url, _ = cloudinary.utils.cloudinary_url(pid, **kwargs)
-                    with urllib.request.urlopen(url, timeout=120) as resp:
-                        data = resp.read()
+                    try:
+                        with urllib.request.urlopen(url, timeout=120) as resp:
+                            data = resp.read()
+                    except urllib.error.HTTPError as he:
+                        if he.code not in (401, 403):
+                            raise
+                        # Delivery blocked (e.g. PDFs on a free plan): use the
+                        # signed Admin API download endpoint instead.
+                        url = cloudinary.utils.private_download_url(
+                            pid, fmt or "", resource_type=rtype, type=dtype
+                        )
+                        with urllib.request.urlopen(url, timeout=120) as resp:
+                            data = resp.read()
                     s3.put_object(Bucket=BUCKET, Key=key, Body=data)
                     copied += 1
                     total_bytes += len(data)
@@ -65,6 +84,7 @@ for rtype in ("image", "raw", "video"):
             if not cursor:
                 break
 
-print(f"Done. copied={copied} skipped={skipped} failed={failed} bytes={total_bytes}")
+print(f"Done. product={PRODUCT} copied={copied} skipped={skipped} "
+      f"other_products_ignored={other} failed={failed} bytes={total_bytes}")
 if failed:
     sys.exit(1)
