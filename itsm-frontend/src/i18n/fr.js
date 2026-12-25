@@ -2627,6 +2627,21 @@ billing: "Facturation & Abonnement",
     export: "Temps facturable (CSV)",
     monthlyReport: "Rapport mensuel (PDF)",
   },
+  contract: {
+    title: "Contrat client",
+    desc: "Forfait mensuel et heures incluses pour ce client. Les heures facturables au-delà du forfait sont facturées au taux de dépassement (ou au taux horaire par défaut s'il est vide). Le SLA de ce client se règle dans les paramètres SLA.",
+    fee: "Forfait mensuel",
+    hours: "Heures incluses par mois",
+    overage: "Taux de dépassement par heure",
+    start: "Début du contrat",
+    end: "Fin du contrat",
+    notes: "Notes",
+    save: "Enregistrer le contrat",
+    saved: "Contrat enregistré",
+    thisMonth: "Ce mois-ci",
+    overageHours: "Dépassement",
+    totalDue: "Total dû",
+  },
 };
 
 export default fr;

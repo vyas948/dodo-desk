@@ -256,7 +256,7 @@ from fastapi.middleware.cors import CORSMiddleware
 import jwt
 from jwt import PyJWTError as JWTError
 from pydantic import BaseModel
-from sqlalchemy import BigInteger, create_engine, Column, Integer, String, DateTime, Boolean, Enum as SAEnum, ForeignKey, Text, Date, Float, UniqueConstraint
+from sqlalchemy import BigInteger, create_engine, Column, Integer, String, DateTime, Boolean, Enum as SAEnum, ForeignKey, Text, Date, Float, UniqueConstraint, or_
 import sqlalchemy as sa
 from sqlalchemy.orm import declarative_base, sessionmaker, Session, relationship, backref
 from sqlalchemy.sql import func as sa_func
@@ -714,6 +714,13 @@ class Tenant(Base):
     mfa_required = Column(Boolean, default=False)      # MFA mandatory for all users
     default_hourly_rate = Column(Float, nullable=True)   # MSP billing: rate applied to billable time on this tenant's tickets
     billing_currency = Column(String, nullable=True, default="USD")
+    # MSP client contract (one per client tenant)
+    contract_monthly_fee = Column(Float, nullable=True)
+    contract_included_hours = Column(Float, nullable=True)
+    contract_overage_rate = Column(Float, nullable=True)   # per hour beyond the included hours; falls back to default_hourly_rate
+    contract_start = Column(String, nullable=True)         # YYYY-MM-DD
+    contract_end = Column(String, nullable=True)           # YYYY-MM-DD
+    contract_notes = Column(Text, nullable=True)
     auto_resolve_known_errors = Column(Boolean, default=False)  # opt-in: auto-post workaround + move to pending_user when a new ticket matches an existing known error with a documented workaround
     # ── WhatsApp Business Cloud API config (Meta) — lets end-users raise tickets via WhatsApp ──
     whatsapp_enabled = Column(Boolean, default=False)
@@ -5880,6 +5887,12 @@ def run_migrations():
             'auto_resolve_known_errors': 'BOOLEAN DEFAULT FALSE',
             'default_hourly_rate': 'FLOAT',
             'billing_currency': "VARCHAR DEFAULT 'USD'",
+            'contract_monthly_fee': 'FLOAT',
+            'contract_included_hours': 'FLOAT',
+            'contract_overage_rate': 'FLOAT',
+            'contract_start': 'VARCHAR',
+            'contract_end': 'VARCHAR',
+            'contract_notes': 'TEXT',
             'whatsapp_enabled': 'BOOLEAN DEFAULT FALSE',
             'whatsapp_phone_number_id': 'VARCHAR',
             'whatsapp_business_account_id': 'VARCHAR',
@@ -9434,6 +9447,106 @@ def set_billing_rate(data: dict, db: Session = Depends(get_db), admin: User = De
     return {"ok": True}
 
 # =============================================================================
+# CLIENT CONTRACT (monthly fee, included hours, overage)
+# =============================================================================
+
+def _contract_usage(db: Session, tenant, year: int, month: int) -> dict | None:
+    """Contract position for one month: billable hours used against the included hours."""
+    if not tenant:
+        return None
+    fee = getattr(tenant, "contract_monthly_fee", None)
+    inc = getattr(tenant, "contract_included_hours", None)
+    if fee is None and inc is None:
+        return None
+    start = datetime(year, month, 1)
+    end = datetime(year + 1, 1, 1) if month == 12 else datetime(year, month + 1, 1)
+    mins = (db.query(sa_func.coalesce(sa_func.sum(TimeEntry.minutes), 0))
+            .join(Ticket, Ticket.id == TimeEntry.ticket_id)
+            .filter(Ticket.tenant_id == tenant.id, TimeEntry.logged_at >= start, TimeEntry.logged_at < end,
+                    or_(TimeEntry.billable.is_(None), TimeEntry.billable.is_(True))).scalar() or 0)
+    used = round(mins / 60, 2)
+    overage_h = round(max(0.0, used - inc), 2) if inc is not None else 0.0
+    rate = getattr(tenant, "contract_overage_rate", None)
+    if rate is None:
+        rate = getattr(tenant, "default_hourly_rate", None)
+    overage_amt = round(overage_h * rate, 2) if rate else 0.0
+    return {
+        "monthly_fee": fee, "included_hours": inc, "used_hours": used,
+        "remaining_hours": round(max(0.0, inc - used), 2) if inc is not None else None,
+        "percent_used": round(used / inc * 100) if inc else None,
+        "overage_hours": overage_h, "overage_rate": rate, "overage_amount": overage_amt,
+        "total_due": round((fee or 0) + overage_amt, 2),
+        "currency": getattr(tenant, "billing_currency", None) or "USD",
+        "month": f"{year:04d}-{month:02d}",
+    }
+
+
+def _contract_dict(db: Session, t) -> dict:
+    now = datetime.utcnow()
+    return {
+        "monthly_fee": t.contract_monthly_fee, "included_hours": t.contract_included_hours,
+        "overage_rate": t.contract_overage_rate, "start": t.contract_start, "end": t.contract_end,
+        "notes": t.contract_notes, "currency": getattr(t, "billing_currency", None) or "USD",
+        "usage": _contract_usage(db, t, now.year, now.month),
+    }
+
+
+def _num_or_none(data: dict, key: str, label: str, hi: float):
+    raw = data.get(key)
+    if raw in (None, ""):
+        return None
+    try:
+        v = float(raw)
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=400, detail=f"{label} must be a number")
+    if v < 0 or v > hi:
+        raise HTTPException(status_code=400, detail=f"{label} out of range")
+    return v
+
+
+def _date_or_none(data: dict, key: str, label: str):
+    raw = (data.get(key) or "").strip()
+    if not raw:
+        return None
+    try:
+        datetime.strptime(raw, "%Y-%m-%d")
+    except ValueError:
+        raise HTTPException(status_code=400, detail=f"{label} must be a date as YYYY-MM-DD")
+    return raw
+
+
+@app.get("/admin/contract")
+def get_contract(current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    if not has_permission(current_user, Permission.MANAGE_TENANT):
+        raise HTTPException(status_code=403, detail="Insufficient permissions")
+    t = db.query(Tenant).filter(Tenant.id == current_user.tenant_id).first()
+    if not t:
+        raise HTTPException(status_code=404, detail="Tenant not found")
+    return _contract_dict(db, t)
+
+
+@app.put("/admin/contract")
+def set_contract(data: dict, db: Session = Depends(get_db), admin: User = Depends(get_current_admin_user)):
+    t = db.query(Tenant).filter(Tenant.id == admin.tenant_id).first()
+    if not t:
+        raise HTTPException(status_code=404, detail="Tenant not found")
+    fee = _num_or_none(data, "monthly_fee", "Monthly fee", 100_000_000)
+    inc = _num_or_none(data, "included_hours", "Included hours", 100_000)
+    ovr = _num_or_none(data, "overage_rate", "Overage rate", 100_000)
+    start = _date_or_none(data, "start", "Start date")
+    end = _date_or_none(data, "end", "End date")
+    if start and end and end < start:
+        raise HTTPException(status_code=400, detail="End date must be after the start date")
+    notes = (data.get("notes") or "").strip()[:2000] or None
+    t.contract_monthly_fee, t.contract_included_hours, t.contract_overage_rate = fee, inc, ovr
+    t.contract_start, t.contract_end, t.contract_notes = start, end, notes
+    log_system_event(db, admin, "contract.updated", target_type="tenant", target_id=t.id, target_label=t.name,
+                     new_value=f"fee={fee} hours={inc} overage={ovr} {start}..{end}")
+    db.commit()
+    return _contract_dict(db, t)
+
+
+# =============================================================================
 # MONTHLY CLIENT REPORT (PDF)
 # =============================================================================
 
@@ -9447,7 +9560,7 @@ _REPORT_TXT = {
         "csat": "Customer satisfaction", "csat_avg": "Average rating (out of 5)", "csat_n": "Responses", "csat_none": "No survey responses this month.",
         "volume": "Ticket volume by week", "wk": "Week", "cat": "Top categories", "category": "Category", "tickets": "Tickets",
         "prio": "Tickets by priority", "priority": "Priority", "time": "Time and billing", "logged": "Hours logged", "billable": "Billable hours",
-        "amount": "Billable amount", "legend_c": "Raised", "legend_r": "Resolved", "none": "No data", "uncat": "Uncategorised",
+        "amount": "Billable amount", "contract": "Contract", "c_fee": "Monthly fee", "c_incl": "Included hours", "c_used": "Hours used", "c_over": "Overage hours", "c_total": "Total due", "legend_c": "Raised", "legend_r": "Resolved", "none": "No data", "uncat": "Uncategorised",
         "page": "Page", "generated": "Generated", "p": {"critical": "Critical", "high": "High", "medium": "Medium", "low": "Low"},
     },
     "fr": {
@@ -9459,7 +9572,7 @@ _REPORT_TXT = {
         "csat": "Satisfaction client", "csat_avg": "Note moyenne (sur 5)", "csat_n": "Réponses", "csat_none": "Aucune réponse à l'enquête ce mois-ci.",
         "volume": "Volume de tickets par semaine", "wk": "Semaine", "cat": "Principales catégories", "category": "Catégorie", "tickets": "Tickets",
         "prio": "Tickets par priorité", "priority": "Priorité", "time": "Temps et facturation", "logged": "Heures saisies", "billable": "Heures facturables",
-        "amount": "Montant facturable", "legend_c": "Ouverts", "legend_r": "Résolus", "none": "Aucune donnée", "uncat": "Sans catégorie",
+        "amount": "Montant facturable", "contract": "Contrat", "c_fee": "Forfait mensuel", "c_incl": "Heures incluses", "c_used": "Heures utilisées", "c_over": "Heures supplémentaires", "c_total": "Total dû", "legend_c": "Ouverts", "legend_r": "Résolus", "none": "Aucune donnée", "uncat": "Sans catégorie",
         "page": "Page", "generated": "Généré le", "p": {"critical": "Critique", "high": "Haute", "medium": "Moyenne", "low": "Basse"},
     },
 }
@@ -9525,6 +9638,7 @@ def _monthly_report_data(db: Session, tid: int, year: int, month: int) -> dict:
         "logged_h": round(logged_min / 60, 2), "billable_h": round(bill_min / 60, 2), "amount": amount,
         "currency": (getattr(tenant, "billing_currency", None) or "USD") if tenant else "USD",
         "has_rate": any(e.hourly_rate for e in entries),
+        "contract": _contract_usage(db, tenant, year, month),
     }
 
 
@@ -9644,10 +9758,19 @@ def _build_monthly_report_pdf(d: dict, client_name: str, prepared_by: str, lang:
     both.setStyle(TableStyle([("VALIGN", (0, 0), (-1, -1), "TOP"), ("LEFTPADDING", (0, 0), (-1, -1), 0), ("RIGHTPADDING", (0, 0), (-1, -1), 5)]))
     story.append(KeepTogether([both]))
 
-    if d["logged_h"]:
+    c = d.get("contract")
+    if d["logged_h"] or c:
+        cur = d["currency"]
         items = [(T["logged"], d["logged_h"]), (T["billable"], d["billable_h"])]
-        if d["has_rate"]:
-            items.append((T["amount"], f"{d['amount']:,.2f} {d['currency']}"))
+        if c:
+            if c["included_hours"] is not None:
+                items.append((T["c_incl"], f"{c['included_hours']:g}"))
+                items.append((T["c_over"], f"{c['overage_hours']:g}"))
+            else:
+                items.append((T["c_fee"], f"{(c['monthly_fee'] or 0):,.2f} {cur}"))
+            items.append((T["c_total"], f"{c['total_due']:,.2f} {cur}"))
+        elif d["has_rate"]:
+            items.append((T["amount"], f"{d['amount']:,.2f} {cur}"))
         story.append(KeepTogether([Paragraph(esc(T["time"]), h2), kpi_table(items)]))
 
     def footer(canvas, doc):

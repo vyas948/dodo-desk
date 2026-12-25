@@ -2628,6 +2628,21 @@ billing: "Billing & Plan",
     export: "Billable time (CSV)",
     monthlyReport: "Monthly report (PDF)",
   },
+  contract: {
+    title: "Client contract",
+    desc: "Monthly fee and included hours for this client. Billable hours above the included amount are charged at the overage rate (or the default hourly rate if left empty). The SLA for this client is set under SLA settings.",
+    fee: "Monthly fee",
+    hours: "Included hours per month",
+    overage: "Overage rate per hour",
+    start: "Contract start",
+    end: "Contract end",
+    notes: "Notes",
+    save: "Save contract",
+    saved: "Contract saved",
+    thisMonth: "This month",
+    overageHours: "Overage",
+    totalDue: "Total due",
+  },
 };
 
 export default en;
