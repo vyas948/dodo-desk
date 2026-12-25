@@ -721,6 +721,8 @@ class Tenant(Base):
     contract_start = Column(String, nullable=True)         # YYYY-MM-DD
     contract_end = Column(String, nullable=True)           # YYYY-MM-DD
     contract_notes = Column(Text, nullable=True)
+    contract_alert_month = Column(String, nullable=True)   # YYYY-MM of the last hours alert sent
+    contract_alert_level = Column(Integer, nullable=True)  # 80 or 100: highest threshold already alerted this month
     auto_resolve_known_errors = Column(Boolean, default=False)  # opt-in: auto-post workaround + move to pending_user when a new ticket matches an existing known error with a documented workaround
     # ── WhatsApp Business Cloud API config (Meta) — lets end-users raise tickets via WhatsApp ──
     whatsapp_enabled = Column(Boolean, default=False)
@@ -5893,6 +5895,8 @@ def run_migrations():
             'contract_start': 'VARCHAR',
             'contract_end': 'VARCHAR',
             'contract_notes': 'TEXT',
+            'contract_alert_month': 'VARCHAR',
+            'contract_alert_level': 'INTEGER',
             'whatsapp_enabled': 'BOOLEAN DEFAULT FALSE',
             'whatsapp_phone_number_id': 'VARCHAR',
             'whatsapp_business_account_id': 'VARCHAR',
@@ -9413,6 +9417,12 @@ def log_time(ticket_id: int, data: dict, current_user: User = Depends(get_curren
                      action="time_logged", note=f"{minutes}min logged by {current_user.full_name}")
     db.commit()
     db.refresh(entry)
+    if billable:
+        try:
+            _check_contract_hours_alert(db, ticket.tenant_id)
+        except Exception as e:
+            db.rollback()
+            print(f"contract hours alert check failed: {e}")
     return {"id": entry.id, "minutes": entry.minutes, "note": entry.note, "logged_at": entry.logged_at,
             "billable": entry.billable, "hourly_rate": entry.hourly_rate}
 
@@ -9491,6 +9501,55 @@ def _contract_dict(db: Session, t) -> dict:
     }
 
 
+def _check_contract_hours_alert(db: Session, tenant_id: int) -> None:
+    """Notify admins once per month when billable hours reach 80% and again at 100% of the included hours."""
+    t = db.query(Tenant).filter(Tenant.id == tenant_id).first()
+    if not t or not t.contract_included_hours:
+        return
+    now = datetime.utcnow()
+    cu = _contract_usage(db, t, now.year, now.month)
+    if not cu or cu["percent_used"] is None:
+        return
+    level = 100 if cu["percent_used"] >= 100 else 80 if cu["percent_used"] >= 80 else 0
+    month = cu["month"]
+    last = t.contract_alert_level or 0 if t.contract_alert_month == month else 0
+    if level == 0 or level <= last:
+        return
+    # Record first so a failed email can never cause a repeat alert
+    t.contract_alert_month, t.contract_alert_level = month, level
+    db.commit()
+
+    users = db.query(User).filter(User.tenant_id == t.id, User.role.in_(["admin", "super_admin", "platform_admin"]),
+                                  User.is_active == True).all()
+    grant_ids = [g.admin_user_id for g in db.query(AdminTenantAccess).filter(AdminTenantAccess.tenant_id == t.id).all()]
+    if grant_ids:
+        seen = {u.id for u in users}
+        users += [u for u in db.query(User).filter(User.id.in_(grant_ids), User.is_active == True).all() if u.id not in seen]
+
+    used, inc = cu["used_hours"], cu["included_hours"]
+    over = cu["overage_hours"]
+    for u in users:
+        fr = (getattr(u, "language", None) or "en") == "fr"
+        if level == 100:
+            title = (f"Contrat {t.name} : heures incluses épuisées" if fr else f"{t.name}: contract hours used up")
+            body = (f"{used:g} h facturables sur {inc:g} h incluses ce mois-ci ({month}). Les heures supplémentaires ({over:g} h) seront facturées."
+                    if fr else f"{used:g} of {inc:g} included hours used this month ({month}). Further billable time is overage ({over:g} h so far).")
+        else:
+            title = (f"Contrat {t.name} : 80 % des heures utilisées" if fr else f"{t.name}: 80% of contract hours used")
+            body = (f"{used:g} h facturables sur {inc:g} h incluses ce mois-ci ({month}). Il reste {cu['remaining_hours']:g} h."
+                    if fr else f"{used:g} of {inc:g} included hours used this month ({month}). {cu['remaining_hours']:g} h remain.")
+        try:
+            create_notification(db, u.id, t.id, "contract_hours", title, body, "/settings")
+        except Exception as e:
+            print(f"contract alert notification failed: {e}")
+        if u.email and _user_wants_notif(db, u.id, 'email_sla_breach'):
+            try:
+                send_email_background(u.email, title, body, cta_url=f"{FRONTEND_URL}/settings",
+                                      cta_label=("Voir le contrat →" if fr else "View contract →"))
+            except Exception as e:
+                print(f"contract alert email failed: {e}")
+
+
 def _num_or_none(data: dict, key: str, label: str, hi: float):
     raw = data.get(key)
     if raw in (None, ""):
@@ -9538,6 +9597,8 @@ def set_contract(data: dict, db: Session = Depends(get_db), admin: User = Depend
     if start and end and end < start:
         raise HTTPException(status_code=400, detail="End date must be after the start date")
     notes = (data.get("notes") or "").strip()[:2000] or None
+    if inc != t.contract_included_hours:
+        t.contract_alert_month, t.contract_alert_level = None, None   # new allowance: alert afresh
     t.contract_monthly_fee, t.contract_included_hours, t.contract_overage_rate = fee, inc, ovr
     t.contract_start, t.contract_end, t.contract_notes = start, end, notes
     log_system_event(db, admin, "contract.updated", target_type="tenant", target_id=t.id, target_label=t.name,
