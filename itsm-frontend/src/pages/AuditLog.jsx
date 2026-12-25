@@ -1,5 +1,7 @@
 import { useState, useEffect } from 'react';
 import { useAuth } from '../contexts/AuthContext';
+import { useToast } from '../contexts/ToastContext';
+import { downloadFromApi } from '../exportUtils';
 import { apiFetch } from '../apiFetch';
 import { API } from '../api';
 import Layout from '../components/Layout';
@@ -117,6 +119,7 @@ function groupByDate(logs) {
 
 export default function AuditLog() {
   const { token } = useAuth();
+  const { toast } = useToast();
   const { t } = useTranslation();
   const CATEGORY_META = {
     user:            { icon: '👤', label: t('auditLog.catUsers'),     color: 'bg-indigo-100 text-indigo-700 dark:bg-indigo-900/30 dark:text-indigo-300' },
@@ -179,13 +182,17 @@ export default function AuditLog() {
 
   useEffect(() => { fetchLogs(); }, [page, search, actionFilter, categoryFilter, startDate, endDate]);
 
-  const handleExport = () => {
+  const handleExport = async () => {
     const params = new URLSearchParams();
     if (search)       params.set('search', search);
     if (actionFilter) params.set('action', actionFilter);
     if (startDate)    params.set('start_date', startDate);
     if (endDate)      params.set('end_date', endDate);
-    window.open(`${API}/admin/audit-log/export/csv?${params}`, '_blank');
+    try {
+      await downloadFromApi(`${API}/admin/audit-log/export/csv?${params}`, token, 'audit_log.csv');
+    } catch (err) {
+      toast.error(err.message);
+    }
   };
 
   const grouped = groupByDate(logs);

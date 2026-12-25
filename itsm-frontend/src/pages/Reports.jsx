@@ -6,6 +6,7 @@ import { useToast } from '../contexts/ToastContext';
 import { apiFetch } from '../apiFetch';
 import { API } from '../api';
 import Layout from '../components/Layout';
+import { downloadFromApi } from '../exportUtils';
 import {
   BarChart, Bar, LineChart, Line, PieChart, Pie, Cell,
   XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer, RadialBarChart, RadialBar
@@ -207,14 +208,20 @@ export default function Reports() {
     if (!loadedTabs.has(activeTab)) fetchTab(activeTab);
   }, [activeTab, loadedTabs, fetchTab]);
 
-  const handleExportCSV = () => {
-    const q = buildParams();
-    window.open(`${API}/reports/export/csv?${q}`, '_blank');
+  const handleExportCSV = async () => {
+    try {
+      await downloadFromApi(`${API}/reports/export/csv?${buildParams()}`, token, 'tickets_report.csv');
+    } catch (err) {
+      toast.error(err.message);
+    }
   };
 
-  const handleExportExcel = () => {
-    const q = buildParams();
-    window.open(`${API}/reports/export/excel?${q}`, '_blank');
+  const handleExportExcel = async () => {
+    try {
+      await downloadFromApi(`${API}/reports/export/excel?${buildParams()}`, token, 'tickets_report.xlsx');
+    } catch (err) {
+      toast.error(err.message);
+    }
   };
 
   const tabs = [

@@ -96,6 +96,23 @@ export async function exportToPDF({ headers, rows, filename, title, branding, or
   doc.save(`${filename}.pdf`);
 }
 
+/**
+ * Download a file from an authenticated API endpoint.
+ * window.open() cannot send the Authorization header, so fetch the file with the
+ * token and save the response as a download instead.
+ */
+export async function downloadFromApi(url, token, fallbackName) {
+  const res = await fetch(url, { headers: { Authorization: `Bearer ${token}` } });
+  if (!res.ok) {
+    let msg = 'Export failed';
+    try { msg = (await res.json()).detail || msg; } catch { /* not JSON */ }
+    throw new Error(msg);
+  }
+  const cd = res.headers.get('Content-Disposition') || '';
+  const m = /filename\*?=(?:UTF-8'')?"?([^";]+)"?/i.exec(cd);
+  downloadBlob(await res.blob(), m ? decodeURIComponent(m[1]) : fallbackName);
+}
+
 function downloadBlob(blob, filename) {
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
