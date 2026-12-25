@@ -712,6 +712,8 @@ class Tenant(Base):
     # Security settings
     mfa_enabled = Column(Boolean, default=False)       # MFA available for voluntary enrollment
     mfa_required = Column(Boolean, default=False)      # MFA mandatory for all users
+    default_hourly_rate = Column(Float, nullable=True)   # MSP billing: rate applied to billable time on this tenant's tickets
+    billing_currency = Column(String, nullable=True, default="USD")
     auto_resolve_known_errors = Column(Boolean, default=False)  # opt-in: auto-post workaround + move to pending_user when a new ticket matches an existing known error with a documented workaround
     # ── WhatsApp Business Cloud API config (Meta) — lets end-users raise tickets via WhatsApp ──
     whatsapp_enabled = Column(Boolean, default=False)
@@ -1149,6 +1151,8 @@ class TimeEntry(Base):
     minutes = Column(Integer, nullable=False)  # time spent in minutes
     note = Column(String, nullable=True)        # what was done
     logged_at = Column(DateTime, server_default=sa_func.now())
+    billable = Column(Boolean, default=True)    # counts toward client invoice
+    hourly_rate = Column(Float, nullable=True)  # rate snapshot at log time (client's default rate if unset)
     agent = relationship("User")
 
 class TicketLink(Base):
@@ -5094,6 +5098,18 @@ def run_migrations():
     except Exception as e:
         print(f"⚠️ Migration: change_comments: {e}")
 
+    # Time entries — billable flag and rate snapshot
+    try:
+        with engine.connect() as conn:
+            te_cols = {col['name'] for col in inspector.get_columns('time_entries')}
+            for col, defn in [('billable', 'BOOLEAN DEFAULT TRUE'), ('hourly_rate', 'FLOAT')]:
+                if col not in te_cols:
+                    conn.execute(text(f'ALTER TABLE time_entries ADD COLUMN {col} {defn}'))
+                    conn.commit()
+                    print(f"✅ Migration: time_entries.{col} added")
+    except Exception as e:
+        print(f"⚠️ Migration: time_entries columns: {e}")
+
     # Asset new columns
     try:
         with engine.connect() as conn:
@@ -5766,6 +5782,8 @@ def run_migrations():
             'mfa_enabled': 'BOOLEAN DEFAULT FALSE',
             'mfa_required': 'BOOLEAN DEFAULT FALSE',
             'auto_resolve_known_errors': 'BOOLEAN DEFAULT FALSE',
+            'default_hourly_rate': 'FLOAT',
+            'billing_currency': "VARCHAR DEFAULT 'USD'",
             'whatsapp_enabled': 'BOOLEAN DEFAULT FALSE',
             'whatsapp_phone_number_id': 'VARCHAR',
             'whatsapp_business_account_id': 'VARCHAR',
@@ -9240,6 +9258,8 @@ def list_time_entries(ticket_id: int, current_user: User = Depends(get_current_u
             "hours": round(e.minutes / 60, 2),
             "note": e.note,
             "logged_at": e.logged_at,
+            "billable": e.billable is not False,
+            "hourly_rate": e.hourly_rate,
         } for e in entries],
         "total_minutes": total_minutes,
         "total_hours": round(total_minutes / 60, 2),
@@ -9255,18 +9275,123 @@ def log_time(ticket_id: int, data: dict, current_user: User = Depends(get_curren
     minutes = data.get("minutes")
     if not minutes or int(minutes) <= 0:
         raise HTTPException(status_code=400, detail="Minutes must be a positive number")
+    billable = bool(data.get("billable", True))
+    rate = data.get("hourly_rate")
+    try:
+        rate = float(rate) if rate not in (None, "") else None
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=400, detail="Hourly rate must be a number")
+    if rate is not None and rate < 0:
+        raise HTTPException(status_code=400, detail="Hourly rate cannot be negative")
+    if billable and rate is None:
+        _tn = db.query(Tenant).filter(Tenant.id == ticket.tenant_id).first()
+        rate = getattr(_tn, "default_hourly_rate", None)
     entry = TimeEntry(
         ticket_id=ticket_id,
         agent_id=current_user.id,
         minutes=int(minutes),
-        note=data.get("note", "").strip() or None,
+        note=(data.get("note") or "").strip() or None,
+        billable=billable,
+        hourly_rate=rate if billable else None,
     )
     db.add(entry)
     log_ticket_event(db, ticket_id, ticket.tenant_id, current_user.id,
                      action="time_logged", note=f"{minutes}min logged by {current_user.full_name}")
     db.commit()
     db.refresh(entry)
-    return {"id": entry.id, "minutes": entry.minutes, "note": entry.note, "logged_at": entry.logged_at}
+    return {"id": entry.id, "minutes": entry.minutes, "note": entry.note, "logged_at": entry.logged_at,
+            "billable": entry.billable, "hourly_rate": entry.hourly_rate}
+
+@app.get("/admin/billing-rate")
+def get_billing_rate(current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    if not has_permission(current_user, Permission.MANAGE_TENANT):
+        raise HTTPException(status_code=403, detail="Insufficient permissions")
+    t = db.query(Tenant).filter(Tenant.id == current_user.tenant_id).first()
+    return {"default_hourly_rate": getattr(t, "default_hourly_rate", None),
+            "billing_currency": getattr(t, "billing_currency", None) or "USD"}
+
+@app.put("/admin/billing-rate")
+def set_billing_rate(data: dict, db: Session = Depends(get_db), admin: User = Depends(get_current_admin_user)):
+    t = db.query(Tenant).filter(Tenant.id == admin.tenant_id).first()
+    if not t:
+        raise HTTPException(status_code=404, detail="Tenant not found")
+    raw = data.get("default_hourly_rate")
+    try:
+        rate = float(raw) if raw not in (None, "") else None
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=400, detail="Hourly rate must be a number")
+    if rate is not None and (rate < 0 or rate > 100000):
+        raise HTTPException(status_code=400, detail="Hourly rate out of range")
+    cur = (data.get("billing_currency") or "USD").strip().upper()[:3]
+    if len(cur) != 3 or not cur.isalpha():
+        raise HTTPException(status_code=400, detail="Currency must be a 3-letter code, e.g. USD or MUR")
+    t.default_hourly_rate = rate
+    t.billing_currency = cur
+    log_system_event(db, admin, "billing_rate.updated", target_type="tenant", target_id=t.id,
+                     target_label=t.name, new_value=f"rate={rate} {cur}")
+    db.commit()
+    return {"ok": True}
+
+@app.get("/reports/billable-time/export/csv")
+def export_billable_time_csv(
+    start_date: date | None = Query(None),
+    end_date: date | None = Query(None),
+    client_tenant_id: int | None = Query(None),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Invoice-ready export of logged time for one tenant (or one MSP client)."""
+    if not has_permission(current_user, Permission.VIEW_REPORTS):
+        raise HTTPException(status_code=403, detail="Insufficient permissions")
+    role = str(current_user.role)
+    tid = current_user.tenant_id
+    if client_tenant_id and client_tenant_id != tid:
+        if role not in ("super_admin", "platform_admin"):
+            raise HTTPException(status_code=403, detail="Insufficient permissions")
+        if role != "platform_admin":
+            grant = db.query(AdminTenantAccess).filter(
+                AdminTenantAccess.admin_user_id == current_user.id,
+                AdminTenantAccess.tenant_id == client_tenant_id).first()
+            if not grant:
+                raise HTTPException(status_code=403, detail="You don't have access to this client")
+        tid = client_tenant_id
+    tenant = db.query(Tenant).filter(Tenant.id == tid).first()
+    cur = (getattr(tenant, "billing_currency", None) or "USD") if tenant else "USD"
+    q = (db.query(TimeEntry, Ticket)
+           .join(Ticket, Ticket.id == TimeEntry.ticket_id)
+           .filter(Ticket.tenant_id == tid))
+    if start_date:
+        q = q.filter(TimeEntry.logged_at >= datetime(start_date.year, start_date.month, start_date.day))
+    if end_date:
+        q = q.filter(TimeEntry.logged_at < datetime(end_date.year, end_date.month, end_date.day) + timedelta(days=1))
+    rows = q.order_by(TimeEntry.logged_at).all()
+    def _safe(v):
+        v = "" if v is None else str(v)
+        return "'" + v if v[:1] in ("=", "+", "-", "@") else v
+    out = io.StringIO()
+    w = csv.writer(out)
+    w.writerow(["Date", "Ticket", "Title", "Agent", "Minutes", "Hours", "Billable", "Rate", "Amount", "Currency", "Note"])
+    tot_min = tot_bill_min = 0
+    tot_amt = 0.0
+    for e, tk in rows:
+        hrs = e.minutes / 60
+        is_b = e.billable is not False
+        amt = round(hrs * e.hourly_rate, 2) if (is_b and e.hourly_rate) else 0.0
+        tot_min += e.minutes
+        if is_b:
+            tot_bill_min += e.minutes
+        tot_amt += amt
+        w.writerow([e.logged_at.strftime("%Y-%m-%d") if e.logged_at else "", f"#{tk.id}", _safe(tk.title),
+                    _safe(e.agent.full_name if e.agent else ""), e.minutes, round(hrs, 2),
+                    "yes" if is_b else "no", e.hourly_rate if is_b and e.hourly_rate is not None else "",
+                    f"{amt:.2f}" if is_b else "", cur, _safe(e.note)])
+    w.writerow([])
+    w.writerow(["Total", "", "", "", tot_min, round(tot_min / 60, 2), "", "", f"{tot_amt:.2f}", cur,
+                f"Billable hours: {round(tot_bill_min / 60, 2)}"])
+    out.seek(0)
+    fname = f"billable_time_{(tenant.slug if tenant else tid)}_{date.today().isoformat()}.csv"
+    return StreamingResponse(iter([out.getvalue()]), media_type="text/csv",
+                             headers={"Content-Disposition": f'attachment; filename="{fname}"'})
 
 @app.delete("/tickets/{ticket_id}/time-entries/{entry_id}")
 def delete_time_entry(ticket_id: int, entry_id: int, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):

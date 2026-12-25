@@ -2615,6 +2615,16 @@ billing: "Facturation & Abonnement",
     needNote: "Veuillez décrire la correction",
     problemResolved: "Problème résolu. {n} incidents liés résolus.",
   },
+  billing: {
+    title: "Taux de temps facturable",
+    desc: "Taux horaire par défaut appliqué au temps facturable saisi sur les tickets de ce client. Chaque saisie conserve le taux en vigueur à son enregistrement.",
+    rate: "Taux horaire",
+    save: "Enregistrer",
+    saved: "Taux de facturation enregistré",
+    billable: "Facturable",
+    nonBillable: "(non facturable)",
+    export: "Temps facturable (CSV)",
+  },
 };
 
 export default fr;

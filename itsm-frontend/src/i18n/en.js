@@ -2616,6 +2616,16 @@ billing: "Billing & Plan",
     needNote: "Please describe the fix",
     problemResolved: "Problem resolved. {n} linked incidents resolved.",
   },
+  billing: {
+    title: "Billable time rate",
+    desc: "Default hourly rate applied to billable time logged on this client's tickets. Each entry keeps the rate it was logged at.",
+    rate: "Hourly rate",
+    save: "Save",
+    saved: "Billing rate saved",
+    billable: "Billable",
+    nonBillable: "(non-billable)",
+    export: "Billable time (CSV)",
+  },
 };
 
 export default en;

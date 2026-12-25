@@ -216,6 +216,14 @@ export default function Reports() {
     }
   };
 
+  const handleExportBillable = async () => {
+    try {
+      await downloadFromApi(`${API}/reports/billable-time/export/csv?${buildParams()}`, token, 'billable_time.csv');
+    } catch (err) {
+      toast.error(err.message);
+    }
+  };
+
   const handleExportExcel = async () => {
     try {
       await downloadFromApi(`${API}/reports/export/excel?${buildParams()}`, token, 'tickets_report.xlsx');
@@ -246,6 +254,9 @@ export default function Reports() {
           <div className="flex gap-2 flex-wrap">
             <button onClick={handleExportCSV} className={inp + " hover:bg-gray-50 dark:hover:bg-gray-700 transition cursor-pointer"}>
               {t('report.exportCsv')}
+            </button>
+            <button onClick={handleExportBillable} className={inp + " hover:bg-gray-50 dark:hover:bg-gray-700 transition cursor-pointer"}>
+              {t('billing.export')}
             </button>
             <button onClick={handleExportExcel} className={inp + " hover:bg-gray-50 dark:hover:bg-gray-700 transition cursor-pointer"}>
               {t('report.exportExcel')}

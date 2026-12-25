@@ -64,6 +64,7 @@ export default function TicketDetail() {
   const [timeEntries, setTimeEntries] = useState([]);
   const [totalHours, setTotalHours] = useState(0);
   const [timeMinutes, setTimeMinutes] = useState('');
+  const [timeBillable, setTimeBillable] = useState(true);
   const [timeNote, setTimeNote] = useState('');
   const [loggingTime, setLoggingTime] = useState(false);
   // Parent-child links
@@ -1664,7 +1665,7 @@ export default function TicketDetail() {
                         try {
                           await apiFetch(`/tickets/${ticket.id}/time-entries`, token, {
                             method: 'POST',
-                            body: JSON.stringify({ minutes: parseInt(timeMinutes), note: timeNote }),
+                            body: JSON.stringify({ minutes: parseInt(timeMinutes), note: timeNote, billable: timeBillable }),
                           });
                           setTimeMinutes('');
                           setTimeNote('');
@@ -1678,6 +1679,11 @@ export default function TicketDetail() {
                       {loggingTime ? '...' : `+ ${t('ticket.logTime')||'Log'}`}
                     </button>
                   </div>
+                  <label className="flex items-center gap-2 text-xs text-gray-600 dark:text-gray-300 cursor-pointer">
+                    <input type="checkbox" checked={timeBillable} onChange={e => setTimeBillable(e.target.checked)}
+                           className="w-3.5 h-3.5 rounded text-indigo-600" />
+                    {t('billing.billable')}
+                  </label>
                   <p className="text-xs text-gray-400">{t('ticket.enterMinutes')||'Enter minutes (e.g. 30 = 30min, 90 = 1.5h)'}</p>
                 </div>
 
@@ -1691,6 +1697,7 @@ export default function TicketDetail() {
                           <span className="text-indigo-600 dark:text-indigo-400 ml-1 font-semibold">
                             {e.minutes >= 60 ? `${Math.floor(e.minutes/60)}h${e.minutes%60 > 0 ? ` ${e.minutes%60}m` : ''}` : `${e.minutes}m`}
                           </span>
+                          {e.billable === false && <span className="ml-1 text-gray-400">{t('billing.nonBillable')}</span>}
                           {e.note && <p className="text-gray-400 italic">{e.note}</p>}
                         </div>
                         {(e.agent_id === user?.id || ['admin','super_admin','platform_admin'].includes(user?.role)) && (

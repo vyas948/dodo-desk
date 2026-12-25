@@ -8,6 +8,7 @@ import { useBranding } from '../contexts/BrandingContext';
 import { API } from '../api';
 import { apiFetch } from '../apiFetch';
 import Layout from '../components/Layout';
+import BillingRateCard from '../components/BillingRateCard';
 import AdminUsersTab from './tabs/AdminUsersTab';
 import AgentGroupsTab from './tabs/AgentGroupsTab';
 import ApprovalWorkflowsTab from './tabs/ApprovalWorkflowsTab';
@@ -1531,6 +1532,8 @@ export default function Settings() {
                 </div>
               </label>
             </div>
+            <hr className="border-gray-200 dark:border-gray-700 my-5" />
+            <BillingRateCard />
             <hr className="border-gray-200 dark:border-gray-700 my-5" />
             <h3 className="text-sm font-semibold text-gray-600 dark:text-gray-400 uppercase tracking-wider mb-1">🤖 {t('settings.autoResolveTitle')}</h3>
             <p className="text-xs text-gray-500 dark:text-gray-400 mb-4">{t('settings.autoResolveDesc')}</p>
