@@ -263,6 +263,31 @@ from sqlalchemy.sql import func as sa_func
 # Rate limiting
 from slowapi import Limiter, _rate_limit_exceeded_handler
 from slowapi.util import get_remote_address
+
+_client_ip_source_logged = False
+
+def get_client_ip(request) -> str:
+    """Best-effort real client IP behind Render's proxy.
+
+    Render sits behind Cloudflare, which sets CF-Connecting-IP itself (clients cannot
+    forge it). X-Forwarded-For is only appended to by Render, so its first entry can be
+    forged by the client; it is used only as a fallback.
+    """
+    global _client_ip_source_logged
+    src, ip = "client.host", (request.client.host if request.client else "")
+    cf = request.headers.get("CF-Connecting-IP", "").strip()
+    xff = request.headers.get("X-Forwarded-For", "").split(",")[0].strip()
+    real = request.headers.get("X-Real-IP", "").strip()
+    if cf:
+        src, ip = "cf-connecting-ip", cf
+    elif xff:
+        src, ip = "x-forwarded-for", xff
+    elif real:
+        src, ip = "x-real-ip", real
+    if not _client_ip_source_logged:
+        _client_ip_source_logged = True
+        print(f"client-ip source: {src}")
+    return ip or "unknown"
 from slowapi.errors import RateLimitExceeded
 
 # Load .env file
@@ -6130,7 +6155,7 @@ All data is tenant-scoped. Your token determines which tenant's data you can acc
     ],
 )
 
-limiter = Limiter(key_func=get_remote_address)
+limiter = Limiter(key_func=get_client_ip)
 app.state.limiter = limiter
 app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 
@@ -6838,11 +6863,9 @@ class IPWhitelistMiddleware(BaseHTTPMiddleware):
         token = auth_header.split(' ', 1)[1]
 
         # Get client IP (respect reverse proxy headers from Render/Vercel)
-        client_ip = (
-            request.headers.get('X-Forwarded-For', '').split(',')[0].strip()
-            or request.headers.get('X-Real-IP', '')
-            or (request.client.host if request.client else '')
-        )
+        client_ip = get_client_ip(request)
+        if client_ip == "unknown":
+            client_ip = ""
 
         if not client_ip:
             return await call_next(request)
@@ -7093,7 +7116,7 @@ def apply_filters(query, ticket_type: str | None, start_date: date | None, end_d
 def forgot_password(data: dict, request: Request, db: Session = Depends(get_db)):
     # IP-based rate limit — independent bucket from login, so failed logins
     # never block a legitimate password-reset attempt or vice versa.
-    client_ip = request.client.host if request.client else "unknown"
+    client_ip = get_client_ip(request)
     if not check_ip_rate_limit(client_ip, bucket="forgot-password", max_attempts=3, window=300):
         raise HTTPException(status_code=429, detail="Too many reset requests. Please wait a few minutes before trying again.")
     from sqlalchemy import text as _text
@@ -7473,7 +7496,7 @@ def verify_email(token: str, db: Session = Depends(get_db)):
 @app.post("/auth/resend-verification")
 def resend_verification(data: dict, request: Request, db: Session = Depends(get_db)):
     """Resends the verification email for a pending unverified signup."""
-    client_ip = request.client.host if request.client else "unknown"
+    client_ip = get_client_ip(request)
     if not check_ip_rate_limit(client_ip, bucket="resend-verification", max_attempts=3, window=300):
         raise HTTPException(status_code=429, detail="Too many requests. Please wait a few minutes before trying again.")
 
@@ -7544,7 +7567,7 @@ def login(
     db: Session = Depends(get_db)
 ):
     # IP-based rate limiting
-    client_ip = request.client.host if request.client else "unknown"
+    client_ip = get_client_ip(request)
     if not check_ip_rate_limit(client_ip):
         raise HTTPException(status_code=429, detail="Too many login attempts. Please wait 1 minute before trying again.")
 
@@ -7603,7 +7626,7 @@ def login(
     user.current_session_id = session_id
     log_system_event(db, user, "user.login",
                      target_type="user", target_id=user.id, target_label=user.email,
-                     ip_address=request.client.host if request.client else None)
+                     ip_address=get_client_ip(request))
     db.commit()
 
     # Use tenant's configured session timeout if set, else default
