@@ -253,7 +253,8 @@ from fastapi import FastAPI, Depends, HTTPException, status, Query, Header, Uplo
 from fastapi.responses import StreamingResponse, FileResponse, Response
 from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
 from fastapi.middleware.cors import CORSMiddleware
-from jose import JWTError, jwt
+import jwt
+from jwt import PyJWTError as JWTError
 from pydantic import BaseModel
 from sqlalchemy import BigInteger, create_engine, Column, Integer, String, DateTime, Boolean, Enum as SAEnum, ForeignKey, Text, Date, Float, UniqueConstraint
 import sqlalchemy as sa
@@ -6872,7 +6873,7 @@ class IPWhitelistMiddleware(BaseHTTPMiddleware):
 
         # Check whitelist — only if tenant has Enterprise plan + whitelist configured
         try:
-            from jose import jwt as _jwt
+            import jwt as _jwt
             payload = _jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
             tenant_id = payload.get('tenant_id')
             if tenant_id:

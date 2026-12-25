@@ -1,4 +1,3 @@
-import * as XLSX from 'xlsx';
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
 
@@ -21,21 +20,26 @@ export function exportToCSV({ headers, rows, filename }) {
   downloadBlob(blob, `${filename}.csv`);
 }
 
-export function exportToXLSX({ headers, rows, filename, sheetName = 'Sheet1' }) {
-  const worksheet = XLSX.utils.aoa_to_sheet([headers, ...rows]);
+export async function exportToXLSX({ headers, rows, filename, sheetName = 'Sheet1' }) {
+  // exceljs is loaded on demand so it stays out of the main bundle
+  const ExcelJS = (await import('exceljs')).default;
+  const workbook = new ExcelJS.Workbook();
+  const sheet = workbook.addWorksheet(String(sheetName).slice(0, 31));
+  sheet.addRow(headers);
+  rows.forEach(r => sheet.addRow(r.map(v => v ?? '')));
   // Auto-size columns roughly based on content length
-  const colWidths = headers.map((h, i) => {
+  headers.forEach((h, i) => {
     const maxLen = Math.max(
       String(h).length,
       ...rows.map(r => String(r[i] ?? '').length)
     );
-    return { wch: Math.min(Math.max(maxLen + 2, 10), 50) };
+    sheet.getColumn(i + 1).width = Math.min(Math.max(maxLen + 2, 10), 50);
   });
-  worksheet['!cols'] = colWidths;
-
-  const workbook = XLSX.utils.book_new();
-  XLSX.utils.book_append_sheet(workbook, worksheet, sheetName);
-  XLSX.writeFile(workbook, `${filename}.xlsx`);
+  const buffer = await workbook.xlsx.writeBuffer();
+  const blob = new Blob([buffer], {
+    type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  });
+  downloadBlob(blob, `${filename}.xlsx`);
 }
 
 export async function exportToPDF({ headers, rows, filename, title, branding, orientation = 'landscape' }) {
