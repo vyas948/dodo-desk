@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useLayoutEffect, useRef } from 'react';
 import { Link, useNavigate, useLocation } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
 import { useTranslation } from '../i18n/I18nContext';
@@ -24,6 +24,9 @@ const icons = {
   problems: <svg className="w-5 h-5 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" /></svg>,
   mspPortfolio: <svg className="w-5 h-5 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M19 21V5a2 2 0 00-2-2H7a2 2 0 00-2 2v16m14 0h2M19 21H5m0 0H3m9-14h.01M9 7h.01M9 11h.01M12 11h.01M9 15h.01M12 15h.01" /></svg>,
 };
+
+// Sidebar scroll position survives page changes (each page renders its own <Layout>)
+let savedNavScroll = 0;
 
 export default function Layout({ children }) {
   const { user, logout, token, setUser, actingTenant, exitTenant } = useAuth();
@@ -71,6 +74,10 @@ export default function Layout({ children }) {
   });
   const [dragOver, setDragOverItem] = useState(null);
   const dragItem = useRef(null);
+  const navRef = useRef(null);
+  useLayoutEffect(() => {
+    if (navRef.current) navRef.current.scrollTop = savedNavScroll;
+  }, []);
 
   const handleDragStart = (e, key) => {
     dragItem.current = key;
@@ -243,7 +250,7 @@ export default function Layout({ children }) {
       )}
 
       {/* Nav links — grouped; drag to reorder inside a group */}
-      <nav className="flex-1 overflow-y-auto p-3 space-y-1">
+      <nav ref={navRef} onScroll={(e) => { savedNavScroll = e.currentTarget.scrollTop; }} className="flex-1 overflow-y-auto p-3 space-y-1">
         {isVisible('create-ticket') && (
           <Link to="/create-ticket"
                 title={sidebarOpen ? undefined : linkMap['create-ticket'].label}
