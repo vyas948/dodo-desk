@@ -7535,6 +7535,8 @@ def resend_verification(data: dict, request: Request, db: Session = Depends(get_
     return {"message": "If this email has a pending verification, a new link has been sent."}
 
 
+_DUMMY_PASSWORD_HASH = get_password_hash("dummy-password-for-timing")
+
 @app.post("/auth/login")
 def login(
     request: Request,
@@ -7550,8 +7552,11 @@ def login(
 
     # Check if account is locked
     if user and user.locked_until and user.locked_until > datetime.utcnow():
-        raise HTTPException(status_code=423, detail="Account locked due to too many failed attempts. Please contact your administrator.")
+        raise HTTPException(status_code=423, detail=f"Account temporarily locked due to too many failed attempts. Try again in {LOCKOUT_DURATION_MINUTES} minutes, or reset your password.")
 
+    if not user:
+        # Same work as a real check, so response time doesn't reveal whether the email exists
+        verify_password(form_data.password, _DUMMY_PASSWORD_HASH)
     if not user or not verify_password(form_data.password, user.hashed_password):
         if user:
             user.failed_login_attempts = (user.failed_login_attempts or 0) + 1
@@ -7562,13 +7567,12 @@ def login(
                 _tenant_max = getattr(_t, 'max_login_attempts', 0) or 0
             _effective_max = _tenant_max if _tenant_max > 0 else MAX_FAILED_ATTEMPTS
             if user.failed_login_attempts >= _effective_max:
-                user.locked_until = datetime.utcnow() + timedelta(days=3650)
+                user.locked_until = datetime.utcnow() + timedelta(minutes=LOCKOUT_DURATION_MINUTES)
                 user.failed_login_attempts = 0
                 db.commit()
-                raise HTTPException(status_code=423, detail=f"Account locked after {_effective_max} failed attempts. Please contact your administrator.")
+                raise HTTPException(status_code=423, detail=f"Account temporarily locked after {_effective_max} failed attempts. Try again in {LOCKOUT_DURATION_MINUTES} minutes, or reset your password.")
             db.commit()
-            remaining = _effective_max - user.failed_login_attempts
-            raise HTTPException(status_code=401, detail=f"Invalid credentials. {remaining} attempt(s) remaining before account lockout.")
+            raise HTTPException(status_code=401, detail="Invalid credentials.")
         raise HTTPException(status_code=401, detail="Invalid credentials.")
 
     # Successful login — reset counters
@@ -7630,6 +7634,9 @@ def login_mfa_verify(data: dict, db: Session = Depends(get_db)):
         email = payload.get("sub")
     except JWTError:
         raise HTTPException(status_code=401, detail="MFA session expired. Please log in again.")
+
+    if not check_ip_rate_limit(f"mfa:{email}", bucket="mfa", max_attempts=5, window=300):
+        raise HTTPException(status_code=429, detail="Too many attempts. Please wait 5 minutes and log in again.")
 
     user = db.query(User).filter(User.email == email).first()
     if not user or not user.mfa_enabled:
