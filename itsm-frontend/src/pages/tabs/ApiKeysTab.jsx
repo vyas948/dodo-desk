@@ -22,6 +22,8 @@ const STR = {
     revoked: 'Key revoked.', st: { active: 'Active', revoked: 'Revoked', expired: 'Expired' },
     note: 'A key acts as you: it sees only your company\'s data, and every change it makes is recorded in the audit log. Keep keys secret. Limit: 120 requests per minute per key.',
     example: 'Quick test', loading: 'Loading…',
+    alertsTitle: 'Alerts from monitoring and RMM tools',
+    alertsDesc: 'Point NinjaOne, Datto, Atera, N-able or any monitoring tool at this address with a read and write key. Each alert becomes an incident ticket. The same alert again updates that ticket instead of creating a new one, and a recovery adds a note. Fields: title (required), severity (critical, high, warning, low, info), status (firing or resolved), fingerprint (the alert ID from your tool), source, device, description.',
   },
   fr: {
     title: 'API', desc: 'Permettez à vos propres outils de créer, lire et modifier des tickets et d\'ajouter des commentaires. Créez une clé, puis suivez la documentation.',
@@ -33,6 +35,8 @@ const STR = {
     revoked: 'Clé révoquée.', st: { active: 'Active', revoked: 'Révoquée', expired: 'Expirée' },
     note: 'Une clé agit comme vous : elle ne voit que les données de votre entreprise, et chaque modification est enregistrée dans le journal d\'audit. Gardez les clés secrètes. Limite : 120 requêtes par minute et par clé.',
     example: 'Test rapide', loading: 'Chargement…',
+    alertsTitle: 'Alertes des outils de supervision et RMM',
+    alertsDesc: 'Pointez NinjaOne, Datto, Atera, N-able ou tout outil de supervision vers cette adresse avec une clé en lecture et écriture. Chaque alerte devient un ticket d\'incident. La même alerte reçue à nouveau met à jour ce ticket au lieu d\'en créer un nouveau, et un retour à la normale ajoute une note. Champs : title (obligatoire), severity (critical, high, warning, low, info), status (firing ou resolved), fingerprint (l\'identifiant de l\'alerte dans votre outil), source, device, description.',
   },
 };
 
@@ -69,6 +73,7 @@ export default function ApiKeysTab() {
 
   if (!data) return <div className={cardClass}><p className="text-sm text-gray-400">{s.loading}</p></div>;
 
+  const alertCurl = `curl -X POST ${data.base_url}/alerts \\\n  -H "Authorization: Bearer ddk_YOUR_KEY" -H "Content-Type: application/json" \\\n  -d '{"title":"Disk C: below 5% free","severity":"critical","status":"firing","fingerprint":"srv-fs01-disk-c","source":"ninjaone","device":"SRV-FS01"}'`;
   const curl = `curl ${data.base_url}/tickets?limit=5 \\\n  -H "Authorization: Bearer ddk_YOUR_KEY"`;
 
   return (
@@ -137,6 +142,14 @@ export default function ApiKeysTab() {
             <div className="flex items-center justify-between"><h4 className="font-semibold text-gray-800 dark:text-white">{s.example}</h4>
               <button className={secondaryBtnClass} onClick={() => copy(curl)}>{s.copy}</button></div>
             <pre className="text-xs bg-gray-50 dark:bg-gray-900/40 rounded-lg p-3 overflow-x-auto">{curl}</pre>
+          </div>
+
+          <div className={cardClass}>
+            <div className="flex items-center justify-between"><h4 className="font-semibold text-gray-800 dark:text-white">🚨 {s.alertsTitle}</h4>
+              <button className={secondaryBtnClass} onClick={() => copy(alertCurl)}>{s.copy}</button></div>
+            <p className="text-xs text-gray-500 dark:text-gray-400">{s.alertsDesc}</p>
+            <p className="text-sm"><code className="text-indigo-600 break-all">POST {data.base_url}/alerts</code></p>
+            <pre className="text-xs bg-gray-50 dark:bg-gray-900/40 rounded-lg p-3 overflow-x-auto">{alertCurl}</pre>
           </div>
         </>
       )}

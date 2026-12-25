@@ -1443,6 +1443,20 @@ class SlackInstall(Base):
     created_at = Column(DateTime, default=datetime.utcnow)
 
 
+class AlertLink(Base):
+    """Links a monitoring/RMM alert (by fingerprint) to the ticket it raised, so repeat alerts update one ticket."""
+    __tablename__ = "alert_links"
+    id = Column(Integer, primary_key=True, index=True)
+    tenant_id = Column(Integer, ForeignKey("tenants.id"), nullable=False, index=True)
+    fingerprint = Column(String, nullable=False, index=True)
+    ticket_id = Column(Integer, ForeignKey("tickets.id"), nullable=False)
+    source = Column(String, nullable=True)
+    state = Column(String, default="firing")        # firing | cleared
+    occurrences = Column(Integer, default=1)
+    first_seen = Column(DateTime, default=datetime.utcnow)
+    last_seen = Column(DateTime, default=datetime.utcnow)
+
+
 class ApiKey(Base):
     """Long-lived credential for integrations. Only a SHA-256 hash is stored; the key itself is shown once."""
     __tablename__ = "api_keys"
@@ -8033,7 +8047,7 @@ def create_ticket(ticket: TicketCreate, current_user: User = Depends(get_current
 
     # AI auto-triage — advisory only, runs in the background so it never slows down
     # ticket creation. Gated to plans that include the AI chatbot feature.
-    if tenant and ANTHROPIC_API_KEY and ai_assist_available(db, tenant):
+    if tenant and ANTHROPIC_API_KEY and (ticket.category or "") != "Monitoring" and ai_assist_available(db, tenant):  # alert tickets skip AI triage so alert storms don't use the allowance
         import threading as _threading
         _threading.Thread(target=run_ai_ticket_triage, args=(db_ticket.id, current_user.tenant_id), daemon=True).start()
 
@@ -10412,6 +10426,85 @@ def api_create_ticket(data: ApiTicketIn, ctx: "_ApiCtx" = Depends(api_write)):
     ctx.db.commit()
     _api_audit(ctx, "ticket_created", t.id)
     return _api_ticket(t, ctx.db)
+
+
+class ApiAlertIn(_PydBase):
+    title: str = _PydField(..., min_length=3, max_length=300, examples=["Disk C: below 5% free on SRV-FS01"])
+    description: str | None = _PydField(None, max_length=8000)
+    severity: str = _PydField("medium", description="critical | high | warning | medium | low | info (also accepts p1-p4, error, major, minor)")
+    status: str = _PydField("firing", description="firing, or resolved / ok / cleared when the alert recovers")
+    fingerprint: str | None = _PydField(None, max_length=200, description="Stable ID of the alert (your tool's alert or condition ID). Repeats with the same value update one ticket. Defaults to a hash of source + device + title.")
+    source: str | None = _PydField(None, max_length=50, examples=["ninjaone"])
+    device: str | None = _PydField(None, max_length=120, examples=["SRV-FS01"])
+
+
+_ALERT_PRIORITY = {"critical": "critical", "fatal": "critical", "emergency": "critical", "disaster": "critical", "p1": "critical", "5": "critical",
+                   "high": "high", "major": "high", "error": "high", "p2": "high", "4": "high",
+                   "medium": "medium", "warning": "medium", "warn": "medium", "moderate": "medium", "average": "medium", "p3": "medium", "3": "medium",
+                   "low": "low", "minor": "low", "info": "low", "informational": "low", "notice": "low", "p4": "low", "2": "low", "1": "low"}
+_ALERT_CLEARED = {"resolved", "ok", "cleared", "clear", "closed", "recovered", "recovery", "normal", "up", "inactive", "0"}
+_ALERT_NOTE_AT = {2, 5, 10, 25, 50, 100, 250, 500, 1000}
+
+
+@api_v1.post("/alerts", tags=["Alerts"], summary="Raise or update a ticket from a monitoring or RMM alert")
+def api_alert(data: ApiAlertIn, ctx: "_ApiCtx" = Depends(api_write)):
+    """Alert in: creates an incident ticket. The same alert again (same fingerprint) updates that ticket instead of
+    creating a new one. Send status 'resolved' when the alert recovers and the ticket gets a note (it is not closed
+    automatically, a person confirms)."""
+    import hashlib as _hl
+    db, tid = ctx.db, ctx.key.tenant_id
+    source = (data.source or "").strip()[:50] or None
+    device = (data.device or "").strip()[:120] or None
+    title = data.title.strip()[:200]
+    fp = (data.fingerprint or "").strip() or _hl.sha256(f"{source}|{device}|{title.lower()}".encode()).hexdigest()[:32]
+    cleared = data.status.strip().lower() in _ALERT_CLEARED
+    now = datetime.utcnow()
+    link = db.query(AlertLink).filter(AlertLink.tenant_id == tid, AlertLink.fingerprint == fp).order_by(AlertLink.id.desc()).first()
+    ticket = None
+    if link:
+        ticket = db.query(Ticket).filter(Ticket.id == link.ticket_id, Ticket.tenant_id == tid).first()
+        if ticket and str(getattr(ticket.status, "value", ticket.status)) in ("resolved", "closed"):
+            ticket = None
+
+    if cleared:
+        if not ticket:
+            return {"action": "ignored", "detail": "No open ticket for this alert."}
+        link.state, link.last_seen = "cleared", now
+        db.add(Comment(ticket_id=ticket.id, author_id=ctx.user.id, is_internal=True,
+                       body=f"Alert cleared by {source or 'the monitoring tool'} at {now.strftime('%Y-%m-%d %H:%M')} UTC. Check and resolve this ticket if the issue is fixed."))
+        db.commit()
+        return {"action": "cleared", "ticket_id": ticket.id, "reference": _slack_ref(ticket)}
+
+    if ticket:
+        link.occurrences = (link.occurrences or 1) + 1
+        link.state, link.last_seen = "firing", now
+        if link.occurrences in _ALERT_NOTE_AT:
+            db.add(Comment(ticket_id=ticket.id, author_id=ctx.user.id, is_internal=True,
+                           body=f"This alert has now fired {link.occurrences} times (latest {now.strftime('%Y-%m-%d %H:%M')} UTC)."))
+        db.commit()
+        return {"action": "updated", "ticket_id": ticket.id, "reference": _slack_ref(ticket), "occurrences": link.occurrences}
+
+    priority = _ALERT_PRIORITY.get(data.severity.strip().lower(), "medium")
+    lines = []
+    if source: lines.append(f"Source: {source}")
+    if device: lines.append(f"Device: {device}")
+    lines.append(f"Severity: {data.severity}")
+    if data.description: lines.append("\n" + data.description.strip())
+    full_title = f"[{device}] {title}" if device and device.lower() not in title.lower() else title
+    res = create_ticket(TicketCreate(title=full_title[:200], description="\n".join(lines), category="Monitoring",
+                                     priority=priority, ticket_type="incident",
+                                     tags=[x for x in (source, "alert") if x]),
+                        current_user=ctx.user, db=db)
+    new_id = res.get("id") if isinstance(res, dict) else getattr(res, "id", None)
+    t = _api_get_ticket(ctx, new_id)
+    t.source = "alert"
+    if link:
+        link.ticket_id, link.state, link.occurrences, link.first_seen, link.last_seen = t.id, "firing", 1, now, now
+    else:
+        db.add(AlertLink(tenant_id=tid, fingerprint=fp, ticket_id=t.id, source=source, state="firing", occurrences=1, first_seen=now, last_seen=now))
+    db.commit()
+    _api_audit(ctx, "alert_ticket_created", t.id)
+    return {"action": "created", "ticket_id": t.id, "reference": _slack_ref(t)}
 
 
 @api_v1.patch("/tickets/{ticket_id}", tags=["Tickets"], summary="Update a ticket")
