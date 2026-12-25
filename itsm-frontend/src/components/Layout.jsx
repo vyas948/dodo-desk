@@ -27,6 +27,7 @@ const icons = {
 
 // Sidebar scroll position survives page changes (each page renders its own <Layout>)
 let savedNavScroll = 0;
+let navRestoreUntil = 0; // ignore scroll events caused by the restore itself
 
 export default function Layout({ children }) {
   const { user, logout, token, setUser, actingTenant, exitTenant } = useAuth();
@@ -76,7 +77,27 @@ export default function Layout({ children }) {
   const dragItem = useRef(null);
   const navRef = useRef(null);
   useLayoutEffect(() => {
-    if (navRef.current) navRef.current.scrollTop = savedNavScroll;
+    const el = navRef.current;
+    if (!el) return;
+    const target = savedNavScroll;
+    if (!target) return;
+    const start = Date.now();
+    navRestoreUntil = start + 2000;
+    // The menu can be shorter for a moment while the page loads, so keep retrying
+    // until it is tall enough to scroll to the saved position (or the user scrolls).
+    const stop = () => { clearInterval(iv); navRestoreUntil = 0; };
+    const apply = () => {
+      if (el.scrollHeight - el.clientHeight >= target - 1) { el.scrollTop = target; return true; }
+      return false;
+    };
+    apply();
+    const iv = setInterval(() => {
+      if (apply() || Date.now() - start > 2000) { clearInterval(iv); }
+    }, 50);
+    el.addEventListener('wheel', stop, { once: true, passive: true });
+    el.addEventListener('touchstart', stop, { once: true, passive: true });
+    el.addEventListener('pointerdown', stop, { once: true, passive: true });
+    return () => { clearInterval(iv); el.removeEventListener('wheel', stop); el.removeEventListener('touchstart', stop); el.removeEventListener('pointerdown', stop); };
   }, []);
 
   const handleDragStart = (e, key) => {
@@ -250,7 +271,7 @@ export default function Layout({ children }) {
       )}
 
       {/* Nav links — grouped; drag to reorder inside a group */}
-      <nav ref={navRef} onScroll={(e) => { savedNavScroll = e.currentTarget.scrollTop; }} className="flex-1 overflow-y-auto p-3 space-y-1">
+      <nav ref={navRef} onScroll={(e) => { if (Date.now() >= navRestoreUntil) savedNavScroll = e.currentTarget.scrollTop; }} className="flex-1 overflow-y-auto p-3 space-y-1">
         {isVisible('create-ticket') && (
           <Link to="/create-ticket"
                 title={sidebarOpen ? undefined : linkMap['create-ticket'].label}
