@@ -23,3 +23,7 @@ uploads/
 .vscode/
 .idea/
 *.swp
+
+backups/
+*.dump
+*.gpg
