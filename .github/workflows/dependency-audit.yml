@@ -1,0 +1,35 @@
+name: Dependency audit
+
+on:
+  schedule:
+    - cron: "0 6 1 * *"      # 1st of each month, 10:00 Mauritius time
+  push:
+    branches: [main]
+    paths:
+      - requirements.txt
+      - itsm-frontend/package-lock.json
+  workflow_dispatch:
+
+jobs:
+  python:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Audit pinned Python packages
+        run: |
+          pip install pip-audit
+          pip-audit -r requirements.txt --no-deps --disable-pip
+
+  frontend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Audit production npm packages
+        working-directory: itsm-frontend
+        run: npm audit --omit=dev --audit-level=high
