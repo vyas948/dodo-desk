@@ -27,6 +27,9 @@ import StatusPageTab from './tabs/StatusPageTab';
 import ApiKeysTab from './tabs/ApiKeysTab';
 
 const SETTINGS_FR = {
+ "AI assist 50/month": "Assistant IA 50/mois",
+ "AI assist 300/month": "Assistant IA 300/mois",
+ "AI assist 2,000/month": "Assistant IA 2 000/mois",
  "Upgrade plan →": "Changer de forfait →",
  "Enter a group name.": "Saisissez un nom de groupe.",
  "Enter the 6-digit code from your app.": "Saisissez le code à 6 chiffres de votre application.",
@@ -2162,9 +2165,9 @@ export default function Settings() {
                 {/* Plan cards */}
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                   {[
-                    { key: 'essentials', label: 'Essentials', monthly: 15, annual: 153, color: 'teal', features: [tx('Service Catalog'), tx('250 assets'), tx('Basic SLA')] },
-                    { key: 'business',   label: 'Business',   monthly: 35, annual: 357, color: 'sky',  features: [tx('1,000 assets'), tx('Automation'), tx('Audit Log')] },
-                    { key: 'pro',        label: 'Pro',   monthly: 65, annual: 663, color: 'indigo',features: [tx('5,000 assets'), tx('Change Mgmt'), tx('AI Chatbot')] },
+                    { key: 'essentials', label: 'Essentials', monthly: 15, annual: 153, color: 'teal', features: [tx('Service Catalog'), tx('250 assets'), tx('Basic SLA'), tx('AI assist 50/month')] },
+                    { key: 'business',   label: 'Business',   monthly: 35, annual: 357, color: 'sky',  features: [tx('1,000 assets'), tx('Automation'), tx('Audit Log'), tx('AI assist 300/month')] },
+                    { key: 'pro',        label: 'Pro',   monthly: 65, annual: 663, color: 'indigo',features: [tx('5,000 assets'), tx('Change Mgmt'), tx('AI Chatbot'), tx('AI assist 2,000/month')] },
                   ].map(p => {
                     const isCurrent = brandingCtx.plan === p.key;
                     return (
