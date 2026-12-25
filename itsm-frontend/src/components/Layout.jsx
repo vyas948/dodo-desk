@@ -350,7 +350,7 @@ export default function Layout({ children }) {
         `}
         style={{ backgroundColor: sidebarBg }}
       >
-        <SidebarContent />
+        {SidebarContent()}
       </aside>
 
       {/* Spacer to push content past fixed sidebar */}
