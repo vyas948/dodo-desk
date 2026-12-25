@@ -9528,7 +9528,7 @@ def _monthly_report_data(db: Session, tid: int, year: int, month: int) -> dict:
     }
 
 
-def _build_monthly_report_pdf(d: dict, client_name: str, prepared_by: str, lang: str, accent: str) -> bytes:
+def _build_monthly_report_pdf(d: dict, client_name: str, prepared_by: str, lang: str, accent: str, accent2: str | None = None) -> bytes:
     from reportlab.lib.pagesizes import A4
     from reportlab.lib import colors
     from reportlab.lib.units import mm
@@ -9539,10 +9539,18 @@ def _build_monthly_report_pdf(d: dict, client_name: str, prepared_by: str, lang:
     from xml.sax.saxutils import escape
 
     T = _REPORT_TXT.get(lang, _REPORT_TXT["en"])
-    try:
-        brand = colors.HexColor(accent if re.fullmatch(r"#[0-9a-fA-F]{6}", accent or "") else "#4f46e5")
-    except Exception:
-        brand = colors.HexColor("#4f46e5")
+    import colorsys
+
+    def _vivid(hex_):
+        """A brand colour only if it is clearly a colour: not black, white or grey (those make the report look monochrome)."""
+        if not (hex_ and re.fullmatch(r"#[0-9a-fA-F]{6}", hex_)):
+            return None
+        r, g, b = (int(hex_[i:i + 2], 16) / 255 for i in (1, 3, 5))
+        _, l, sat = colorsys.rgb_to_hls(r, g, b)
+        return colors.HexColor(hex_) if sat >= 0.25 and 0.15 <= l <= 0.75 else None
+    brand = _vivid(accent) or colors.HexColor("#4f46e5")
+    brand2 = _vivid(accent2) if accent2 and accent2.lower() != (accent or "").lower() else None
+    brand2 = brand2 or colors.HexColor("#f59e0b")
     ink, grey, line = colors.HexColor("#1f2937"), colors.HexColor("#6b7280"), colors.HexColor("#e5e7eb")
     h1 = ParagraphStyle("h1", fontName="Helvetica-Bold", fontSize=22, textColor=ink, leading=26)
     sub = ParagraphStyle("sub", fontName="Helvetica", fontSize=10.5, textColor=grey, leading=15)
@@ -9612,7 +9620,7 @@ def _build_monthly_report_pdf(d: dict, client_name: str, prepared_by: str, lang:
         ch.valueAxis.valueStep = max(1, round(ch.valueAxis.valueMax / 5))
         ch.valueAxis.gridStrokeColor = line
         ch.valueAxis.visibleGrid = True
-        ch.bars[0].fillColor, ch.bars[1].fillColor = brand, colors.HexColor("#9ca3af")
+        ch.bars[0].fillColor, ch.bars[1].fillColor = brand, brand2
         ch.bars.strokeColor = None
         ch.barLabelFormat = "%d"
         ch.barLabels.fontSize = 7.5
@@ -9620,7 +9628,7 @@ def _build_monthly_report_pdf(d: dict, client_name: str, prepared_by: str, lang:
         dw.add(ch)
         dw.add(Rect(30, 6, 8, 8, fillColor=brand, strokeColor=None))
         dw.add(String(42, 7, T["legend_c"], fontSize=8, fillColor=ink))
-        dw.add(Rect(100, 6, 8, 8, fillColor=colors.HexColor("#9ca3af"), strokeColor=None))
+        dw.add(Rect(100, 6, 8, 8, fillColor=brand2, strokeColor=None))
         dw.add(String(112, 7, T["legend_r"], fontSize=8, fillColor=ink))
         story.append(dw)
     else:
@@ -9696,7 +9704,8 @@ def monthly_report_pdf(
     lang = "fr" if (getattr(current_user, "language", "en") or "en") == "fr" else "en"
     try:
         pdf = _build_monthly_report_pdf(data, tenant.name if tenant else "", own.name if own else "DodoDesk", lang,
-                                        (own.primary_color if own else None) or "#4f46e5")
+                                        (own.primary_color if own else None) or "#4f46e5",
+                                        (own.accent_color if own else None))
     except Exception as e:
         print(f"⚠️ monthly report PDF failed: {type(e).__name__}: {e}")
         raise HTTPException(status_code=500, detail="Could not generate the report. Please try again.")
