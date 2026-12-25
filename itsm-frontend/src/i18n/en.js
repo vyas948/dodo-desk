@@ -2626,6 +2626,7 @@ billing: "Billing & Plan",
     billable: "Billable",
     nonBillable: "(non-billable)",
     export: "Billable time (CSV)",
+    monthlyReport: "Monthly report (PDF)",
   },
 };
 

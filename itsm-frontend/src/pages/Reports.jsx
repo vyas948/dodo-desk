@@ -216,6 +216,21 @@ export default function Reports() {
     }
   };
 
+  const [reportMonth, setReportMonth] = useState(() => {
+    const d = new Date(); d.setDate(1); d.setMonth(d.getMonth() - 1);
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+  });
+
+  const handleMonthlyPdf = async () => {
+    try {
+      const q = new URLSearchParams({ month: reportMonth });
+      if (clientTenantId) q.append('client_tenant_id', clientTenantId);
+      await downloadFromApi(`${API}/reports/monthly-pdf?${q.toString()}`, token, `service_report_${reportMonth}.pdf`);
+    } catch (err) {
+      toast.error(err.message);
+    }
+  };
+
   const handleExportBillable = async () => {
     try {
       await downloadFromApi(`${API}/reports/billable-time/export/csv?${buildParams()}`, token, 'billable_time.csv');
@@ -255,6 +270,12 @@ export default function Reports() {
             <button onClick={handleExportCSV} className={inp + " hover:bg-gray-50 dark:hover:bg-gray-700 transition cursor-pointer"}>
               {t('report.exportCsv')}
             </button>
+            <span className="flex items-center gap-1">
+              <input type="month" value={reportMonth} onChange={e => setReportMonth(e.target.value)} className={inp} />
+              <button onClick={handleMonthlyPdf} className={inp + " hover:bg-gray-50 dark:hover:bg-gray-700 transition cursor-pointer"}>
+                {t('billing.monthlyReport')}
+              </button>
+            </span>
             <button onClick={handleExportBillable} className={inp + " hover:bg-gray-50 dark:hover:bg-gray-700 transition cursor-pointer"}>
               {t('billing.export')}
             </button>

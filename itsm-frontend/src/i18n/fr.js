@@ -2625,6 +2625,7 @@ billing: "Facturation & Abonnement",
     billable: "Facturable",
     nonBillable: "(non facturable)",
     export: "Temps facturable (CSV)",
+    monthlyReport: "Rapport mensuel (PDF)",
   },
 };
 

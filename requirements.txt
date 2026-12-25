@@ -1,8 +1,8 @@
 # Pinned to the exact versions of the last successful Render build (Python 3.11), 2026-12-06.
 # To upgrade a package, change its version here, test, then push.
-
 # --- Direct dependencies ---
 fastapi==0.165.2
+reportlab==5.2.0
 uvicorn[standard]==0.55.0
 SQLAlchemy==2.1.10
 psycopg2-binary==2.9.13
@@ -22,7 +22,6 @@ qrcode[pil]==8.2
 dodopayments==1.127.0
 python3-saml==1.16.0
 httpx==0.29.0
-
 # --- Transitive dependencies (pinned so they cannot drift) ---
 annotated-doc==0.0.7
 annotated-types==0.8.0

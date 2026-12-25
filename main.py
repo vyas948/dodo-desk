@@ -9433,6 +9433,280 @@ def set_billing_rate(data: dict, db: Session = Depends(get_db), admin: User = De
     db.commit()
     return {"ok": True}
 
+# =============================================================================
+# MONTHLY CLIENT REPORT (PDF)
+# =============================================================================
+
+_REPORT_TXT = {
+    "en": {
+        "title": "Monthly service report", "prepared": "Prepared by", "period": "Period",
+        "summary": "At a glance", "created": "Tickets raised", "resolved": "Tickets resolved", "backlog": "Open now",
+        "avg_res": "Avg. resolution time", "avg_resp": "Avg. first response", "hours": "h",
+        "sla": "SLA performance", "sla_met": "Resolved within SLA", "sla_breached": "Breached SLA", "sla_rate": "SLA compliance",
+        "sla_none": "No tickets with an SLA target this month.",
+        "csat": "Customer satisfaction", "csat_avg": "Average rating (out of 5)", "csat_n": "Responses", "csat_none": "No survey responses this month.",
+        "volume": "Ticket volume by week", "wk": "Week", "cat": "Top categories", "category": "Category", "tickets": "Tickets",
+        "prio": "Tickets by priority", "priority": "Priority", "time": "Time and billing", "logged": "Hours logged", "billable": "Billable hours",
+        "amount": "Billable amount", "legend_c": "Raised", "legend_r": "Resolved", "none": "No data", "uncat": "Uncategorised",
+        "page": "Page", "generated": "Generated", "p": {"critical": "Critical", "high": "High", "medium": "Medium", "low": "Low"},
+    },
+    "fr": {
+        "title": "Rapport de service mensuel", "prepared": "Préparé par", "period": "Période",
+        "summary": "En un coup d'œil", "created": "Tickets ouverts", "resolved": "Tickets résolus", "backlog": "Ouverts actuellement",
+        "avg_res": "Temps moyen de résolution", "avg_resp": "Première réponse (moy.)", "hours": "h",
+        "sla": "Performance des SLA", "sla_met": "Résolus dans le SLA", "sla_breached": "SLA dépassé", "sla_rate": "Respect des SLA",
+        "sla_none": "Aucun ticket avec un objectif SLA ce mois-ci.",
+        "csat": "Satisfaction client", "csat_avg": "Note moyenne (sur 5)", "csat_n": "Réponses", "csat_none": "Aucune réponse à l'enquête ce mois-ci.",
+        "volume": "Volume de tickets par semaine", "wk": "Semaine", "cat": "Principales catégories", "category": "Catégorie", "tickets": "Tickets",
+        "prio": "Tickets par priorité", "priority": "Priorité", "time": "Temps et facturation", "logged": "Heures saisies", "billable": "Heures facturables",
+        "amount": "Montant facturable", "legend_c": "Ouverts", "legend_r": "Résolus", "none": "Aucune donnée", "uncat": "Sans catégorie",
+        "page": "Page", "generated": "Généré le", "p": {"critical": "Critique", "high": "Haute", "medium": "Moyenne", "low": "Basse"},
+    },
+}
+
+
+def _monthly_report_data(db: Session, tid: int, year: int, month: int) -> dict:
+    start = datetime(year, month, 1)
+    end = datetime(year + 1, 1, 1) if month == 12 else datetime(year, month + 1, 1)
+    sv = lambda v: str(getattr(v, "value", v)) if v is not None else ""
+    created = db.query(Ticket).filter(Ticket.tenant_id == tid, Ticket.created_at >= start, Ticket.created_at < end).all()
+    resolved = db.query(Ticket).filter(Ticket.tenant_id == tid, Ticket.resolved_at >= start, Ticket.resolved_at < end).all()
+    open_now = db.query(Ticket).filter(
+        Ticket.tenant_id == tid,
+        Ticket.status.in_(["open", "in_progress", "pending_user", "pending_vendor", "pending_approval"])).count()
+
+    def _avg_hours(pairs):
+        vals = [(b - a).total_seconds() / 3600 for a, b in pairs if a and b and b >= a]
+        return round(sum(vals) / len(vals), 1) if vals else None
+    avg_res = _avg_hours([(t.created_at, t.resolved_at) for t in resolved])
+    avg_resp = _avg_hours([(t.created_at, getattr(t, "first_response_at", None)) for t in created])
+
+    # SLA: tickets raised this month that carry a resolution target and are either resolved or already past it
+    now = datetime.utcnow()
+    met = breached = 0
+    for t in created:
+        dl = t.sla_resolution_deadline
+        if not dl:
+            continue
+        if t.resolved_at:
+            if t.resolved_at <= dl: met += 1
+            else: breached += 1
+        elif dl < now:
+            breached += 1
+    sla_rate = round(100 * met / (met + breached)) if (met + breached) else None
+
+    rated = [t.csat_rating for t in created if t.csat_rating]
+    csat_avg = round(sum(rated) / len(rated), 1) if rated else None
+
+    # Weekly volume (week 1 = days 1-7, etc.)
+    weeks = ((end - start).days + 6) // 7
+    wk_created, wk_resolved = [0] * weeks, [0] * weeks
+    for t in created:
+        wk_created[min((t.created_at - start).days // 7, weeks - 1)] += 1
+    for t in resolved:
+        wk_resolved[min((t.resolved_at - start).days // 7, weeks - 1)] += 1
+
+    cats, prios = {}, {}
+    for t in created:
+        cats[t.category or ""] = cats.get(t.category or "", 0) + 1
+        prios[sv(t.priority)] = prios.get(sv(t.priority), 0) + 1
+
+    entries = (db.query(TimeEntry).join(Ticket, Ticket.id == TimeEntry.ticket_id)
+               .filter(Ticket.tenant_id == tid, TimeEntry.logged_at >= start, TimeEntry.logged_at < end).all())
+    logged_min = sum(e.minutes for e in entries)
+    bill_min = sum(e.minutes for e in entries if e.billable is not False)
+    amount = round(sum((e.minutes / 60) * e.hourly_rate for e in entries if e.billable is not False and e.hourly_rate), 2)
+    tenant = db.query(Tenant).filter(Tenant.id == tid).first()
+    return {
+        "start": start, "end": end, "created": len(created), "resolved": len(resolved), "open_now": open_now,
+        "avg_res": avg_res, "avg_resp": avg_resp, "sla_met": met, "sla_breached": breached, "sla_rate": sla_rate,
+        "csat_avg": csat_avg, "csat_n": len(rated), "wk_created": wk_created, "wk_resolved": wk_resolved,
+        "cats": sorted(cats.items(), key=lambda x: -x[1])[:5], "prios": prios,
+        "logged_h": round(logged_min / 60, 2), "billable_h": round(bill_min / 60, 2), "amount": amount,
+        "currency": (getattr(tenant, "billing_currency", None) or "USD") if tenant else "USD",
+        "has_rate": any(e.hourly_rate for e in entries),
+    }
+
+
+def _build_monthly_report_pdf(d: dict, client_name: str, prepared_by: str, lang: str, accent: str) -> bytes:
+    from reportlab.lib.pagesizes import A4
+    from reportlab.lib import colors
+    from reportlab.lib.units import mm
+    from reportlab.lib.styles import ParagraphStyle
+    from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle, KeepTogether
+    from reportlab.graphics.shapes import Drawing, String, Rect
+    from reportlab.graphics.charts.barcharts import VerticalBarChart
+    from xml.sax.saxutils import escape
+
+    T = _REPORT_TXT.get(lang, _REPORT_TXT["en"])
+    try:
+        brand = colors.HexColor(accent if re.fullmatch(r"#[0-9a-fA-F]{6}", accent or "") else "#4f46e5")
+    except Exception:
+        brand = colors.HexColor("#4f46e5")
+    ink, grey, line = colors.HexColor("#1f2937"), colors.HexColor("#6b7280"), colors.HexColor("#e5e7eb")
+    h1 = ParagraphStyle("h1", fontName="Helvetica-Bold", fontSize=22, textColor=ink, leading=26)
+    sub = ParagraphStyle("sub", fontName="Helvetica", fontSize=10.5, textColor=grey, leading=15)
+    h2 = ParagraphStyle("h2", fontName="Helvetica-Bold", fontSize=13, textColor=brand, spaceBefore=11, spaceAfter=5, keepWithNext=1)
+    body = ParagraphStyle("body", fontName="Helvetica", fontSize=10, textColor=ink, leading=14)
+    esc = lambda x: escape(str(x))
+
+    def month_label():
+        names_en = ["January","February","March","April","May","June","July","August","September","October","November","December"]
+        names_fr = ["janvier","février","mars","avril","mai","juin","juillet","août","septembre","octobre","novembre","décembre"]
+        n = (names_fr if lang == "fr" else names_en)[d["start"].month - 1]
+        return f"{n} {d['start'].year}"
+
+    def fmt_h(v):
+        return f"{v} {T['hours']}" if v is not None else "-"
+
+    def kpi_table(items):
+        row_v = [Paragraph(f'<font size="20" color="{brand.hexval()}"><b>{esc(v)}</b></font>', ParagraphStyle("kv", alignment=1, leading=24)) for _, v in items]
+        row_l = [Paragraph(esc(l), ParagraphStyle("kl", fontName="Helvetica", fontSize=8.5, textColor=grey, alignment=1, leading=11)) for l, _ in items]
+        t = Table([row_v, row_l], colWidths=[(A4[0] - 40 * mm) / len(items)] * len(items))
+        t.setStyle(TableStyle([("BOX", (0, 0), (-1, -1), 0.6, line), ("LINEAFTER", (0, 0), (-2, -1), 0.6, line),
+                               ("TOPPADDING", (0, 0), (-1, 0), 10), ("BOTTOMPADDING", (0, 1), (-1, 1), 10),
+                               ("BACKGROUND", (0, 0), (-1, -1), colors.HexColor("#f9fafb"))]))
+        return t
+
+    def simple_table(header, rows, widths):
+        t = Table([header] + rows, colWidths=widths)
+        t.setStyle(TableStyle([("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"), ("FONTSIZE", (0, 0), (-1, -1), 9.5),
+                               ("TEXTCOLOR", (0, 0), (-1, 0), grey), ("LINEBELOW", (0, 0), (-1, 0), 0.8, line),
+                               ("LINEBELOW", (0, 1), (-1, -1), 0.4, line), ("ALIGN", (1, 0), (-1, -1), "RIGHT"),
+                               ("TOPPADDING", (0, 0), (-1, -1), 3.5), ("BOTTOMPADDING", (0, 0), (-1, -1), 3.5)]))
+        return t
+
+    story = [Paragraph(esc(T["title"]), h1), Spacer(1, 3),
+             Paragraph(f"<b>{esc(client_name)}</b> &nbsp;·&nbsp; {esc(month_label())}", sub),
+             Paragraph(f"{esc(T['prepared'])} {esc(prepared_by)}", sub), Spacer(1, 10)]
+
+    story.append(Paragraph(esc(T["summary"]), h2))
+    story.append(kpi_table([(T["created"], d["created"]), (T["resolved"], d["resolved"]), (T["backlog"], d["open_now"]),
+                            (T["avg_res"], fmt_h(d["avg_res"])), (T["avg_resp"], fmt_h(d["avg_resp"]))]))
+
+    story.append(Paragraph(esc(T["sla"]), h2))
+    if d["sla_rate"] is None:
+        story.append(Paragraph(esc(T["sla_none"]), body))
+    else:
+        story.append(kpi_table([(T["sla_rate"], f"{d['sla_rate']}%"), (T["sla_met"], d["sla_met"]), (T["sla_breached"], d["sla_breached"])]))
+
+    story.append(Paragraph(esc(T["csat"]), h2))
+    if d["csat_avg"] is None:
+        story.append(Paragraph(esc(T["csat_none"]), body))
+    else:
+        story.append(kpi_table([(T["csat_avg"], f"{d['csat_avg']} / 5"), (T["csat_n"], d["csat_n"])]))
+
+    # Weekly volume chart
+    story.append(Paragraph(esc(T["volume"]), h2))
+    if any(d["wk_created"]) or any(d["wk_resolved"]):
+        dw = Drawing(A4[0] - 40 * mm, 112)
+        ch = VerticalBarChart()
+        ch.x, ch.y, ch.width, ch.height = 30, 36, dw.width - 50, 68
+        ch.data = [d["wk_created"], d["wk_resolved"]]
+        ch.categoryAxis.categoryNames = [f"{T['wk']} {i + 1}" for i in range(len(d["wk_created"]))]
+        ch.categoryAxis.labels.fontSize = 8
+        ch.valueAxis.labels.fontSize = 8
+        ch.valueAxis.valueMin = 0
+        top = max(d["wk_created"] + d["wk_resolved"] + [1])
+        ch.valueAxis.valueMax = top + max(1, round(top * 0.15))
+        ch.valueAxis.valueStep = max(1, round(ch.valueAxis.valueMax / 5))
+        ch.valueAxis.gridStrokeColor = line
+        ch.valueAxis.visibleGrid = True
+        ch.bars[0].fillColor, ch.bars[1].fillColor = brand, colors.HexColor("#9ca3af")
+        ch.bars.strokeColor = None
+        ch.barLabelFormat = "%d"
+        ch.barLabels.fontSize = 7.5
+        ch.barLabels.nudge = 7
+        dw.add(ch)
+        dw.add(Rect(30, 6, 8, 8, fillColor=brand, strokeColor=None))
+        dw.add(String(42, 7, T["legend_c"], fontSize=8, fillColor=ink))
+        dw.add(Rect(100, 6, 8, 8, fillColor=colors.HexColor("#9ca3af"), strokeColor=None))
+        dw.add(String(112, 7, T["legend_r"], fontSize=8, fillColor=ink))
+        story.append(dw)
+    else:
+        story.append(Paragraph(esc(T["none"]), body))
+
+    half = (A4[0] - 40 * mm - 10 * mm) / 2
+    cat_rows = [[esc(c or T["uncat"]), n] for c, n in d["cats"]] or [[esc(T["none"]), ""]]
+    prio_rows = [[esc(T["p"].get(k, k)), d["prios"].get(k, 0)] for k in ("critical", "high", "medium", "low")]
+    both = Table([[
+        [Paragraph(esc(T["cat"]), h2), simple_table([T["category"], T["tickets"]], cat_rows, [half - 25 * mm, 25 * mm])],
+        [Paragraph(esc(T["prio"]), h2), simple_table([T["priority"], T["tickets"]], prio_rows, [half - 25 * mm, 25 * mm])],
+    ]], colWidths=[half + 5 * mm, half + 5 * mm])
+    both.setStyle(TableStyle([("VALIGN", (0, 0), (-1, -1), "TOP"), ("LEFTPADDING", (0, 0), (-1, -1), 0), ("RIGHTPADDING", (0, 0), (-1, -1), 5)]))
+    story.append(KeepTogether([both]))
+
+    if d["logged_h"]:
+        items = [(T["logged"], d["logged_h"]), (T["billable"], d["billable_h"])]
+        if d["has_rate"]:
+            items.append((T["amount"], f"{d['amount']:,.2f} {d['currency']}"))
+        story.append(KeepTogether([Paragraph(esc(T["time"]), h2), kpi_table(items)]))
+
+    def footer(canvas, doc):
+        canvas.saveState()
+        canvas.setFont("Helvetica", 8)
+        canvas.setFillColor(grey)
+        canvas.drawString(20 * mm, 12 * mm, f"{prepared_by} · {client_name} · {month_label()}")
+        canvas.drawRightString(A4[0] - 20 * mm, 12 * mm, f"{T['page']} {doc.page}")
+        canvas.setStrokeColor(brand)
+        canvas.setLineWidth(2)
+        canvas.line(20 * mm, A4[1] - 12 * mm, A4[0] - 20 * mm, A4[1] - 12 * mm)
+        canvas.restoreState()
+
+    buf = io.BytesIO()
+    doc = SimpleDocTemplate(buf, pagesize=A4, leftMargin=20 * mm, rightMargin=20 * mm, topMargin=20 * mm, bottomMargin=20 * mm,
+                            title=f"{T['title']} - {client_name} - {month_label()}", author=prepared_by)
+    doc.build(story, onFirstPage=footer, onLaterPages=footer)
+    return buf.getvalue()
+
+
+@app.get("/reports/monthly-pdf")
+def monthly_report_pdf(
+    month: str | None = Query(None, description="YYYY-MM, defaults to last month"),
+    client_tenant_id: int | None = Query(None),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Branded monthly service report for one tenant (or one MSP client) as a PDF."""
+    if not has_permission(current_user, Permission.VIEW_REPORTS):
+        raise HTTPException(status_code=403, detail="Insufficient permissions")
+    role = str(current_user.role)
+    tid = current_user.tenant_id
+    if client_tenant_id and client_tenant_id != tid:
+        if role not in ("super_admin", "platform_admin"):
+            raise HTTPException(status_code=403, detail="Insufficient permissions")
+        if role != "platform_admin":
+            grant = db.query(AdminTenantAccess).filter(
+                AdminTenantAccess.admin_user_id == current_user.id,
+                AdminTenantAccess.tenant_id == client_tenant_id).first()
+            if not grant:
+                raise HTTPException(status_code=403, detail="You don't have access to this client")
+        tid = client_tenant_id
+    today = date.today()
+    if month:
+        m = re.fullmatch(r"(\d{4})-(\d{2})", month.strip())
+        if not m or not (1 <= int(m.group(2)) <= 12) or not (2000 <= int(m.group(1)) <= 2100):
+            raise HTTPException(status_code=422, detail="month must look like 2026-11")
+        year, mon = int(m.group(1)), int(m.group(2))
+    else:
+        year, mon = (today.year - 1, 12) if today.month == 1 else (today.year, today.month - 1)
+    tenant = db.query(Tenant).filter(Tenant.id == tid).first()
+    own = db.query(Tenant).filter(Tenant.id == current_user.tenant_id).first()
+    data = _monthly_report_data(db, tid, year, mon)
+    lang = "fr" if (getattr(current_user, "language", "en") or "en") == "fr" else "en"
+    try:
+        pdf = _build_monthly_report_pdf(data, tenant.name if tenant else "", own.name if own else "DodoDesk", lang,
+                                        (own.primary_color if own else None) or "#4f46e5")
+    except Exception as e:
+        print(f"⚠️ monthly report PDF failed: {type(e).__name__}: {e}")
+        raise HTTPException(status_code=500, detail="Could not generate the report. Please try again.")
+    slug = re.sub(r"[^A-Za-z0-9_-]+", "-", (tenant.slug if tenant else str(tid)))[:40]
+    fname = f"service_report_{slug}_{year}-{mon:02d}.pdf"
+    log_system_event(db, current_user, "report.monthly_pdf", target_type="tenant", target_id=tid, target_label=f"{year}-{mon:02d}")
+    db.commit()
+    return Response(content=pdf, media_type="application/pdf", headers={"Content-Disposition": f'attachment; filename="{fname}"'})
+
+
 @app.get("/reports/billable-time/export/csv")
 def export_billable_time_csv(
     start_date: date | None = Query(None),
